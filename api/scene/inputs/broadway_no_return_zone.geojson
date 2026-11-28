@@ -1,0 +1,9 @@
+{
+"type": "FeatureCollection",
+"name": "broadway_no_return_zone",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"xy_coordinate_resolution": 1e-07,
+"features": [
+{"type":"Feature","properties":{"kind":"no_return","source":"Larkin is last eastbound exit before the bore (Hyde overpass); digitized from imagery 2026-11-28"},"geometry":{"type":"Polygon","coordinates":[[[-122.4200204,37.7961151],[-122.4200031,37.7960269],[-122.4194476,37.7961033],[-122.4185958,37.7962052],[-122.4178098,37.7963032],[-122.4172233,37.7963831],[-122.411246,37.7971443],[-122.4112597,37.7972188],[-122.4200204,37.7961151]]]}}
+]
+}

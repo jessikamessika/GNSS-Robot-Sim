@@ -1,0 +1,9 @@
+{
+"type": "FeatureCollection",
+"name": "broadway_tunnel_south_bore",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"xy_coordinate_resolution": 1e-07,
+"features": [
+{"type":"Feature","properties":{"kind":"closure","source":"SFMTA Stage 1 south bore closure bore only; digitized from imagery 2026-11-28"},"geometry":{"type":"Polygon","coordinates":[[[-122.4178167,37.7963043],[-122.4112525,37.7971429],[-122.4112695,37.7972194],[-122.4178277,37.7963885],[-122.4178167,37.7963043]]]}}
+]
+}

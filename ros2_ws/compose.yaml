@@ -1,0 +1,10 @@
+services:
+  ros:
+    build: .
+    volumes:
+      - .:/ws
+      - ..:/sim:ro
+    ports:
+      - "8765:8765"
+    stdin_open: true
+    tty: true

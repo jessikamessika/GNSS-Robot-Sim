@@ -37,6 +37,7 @@ class GnssSensor:
         return t, x, y
 
     def _errors(self, n, dt, rng):
+        # array shape (n,2): n GNSS fixes, 2 columns (east error, north error)
         white = rng.normal(0.0, self.sigma_m, size=(n, 2))
         if self.tau_s is None:
             return white

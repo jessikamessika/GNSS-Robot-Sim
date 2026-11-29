@@ -1,9 +1,9 @@
 {
 "type": "FeatureCollection",
-"name": "broadway_no_return_zone2",
+"name": "broadway_no_return_zone_repaired",
 "crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
-"xy_coordinate_resolution": 1e-05,
+"xy_coordinate_resolution": 1e-07,
 "features": [
-{"type":"Feature","properties":{"kind":"no_return","source":"Larkin is last eastbound exit before the bore (Hyde overpass); digitized from imagery 2026-11-28"},"geometry":{"type":"Polygon","coordinates":[[[-122.42002,37.79612],[-122.42,37.796],[-122.41945,37.79609],[-122.41859,37.79619],[-122.41781,37.7963],[-122.41722,37.79638],[-122.41125,37.79714],[-122.41126,37.79722],[-122.42002,37.79612]]]}}
+{"type":"Feature","properties":{"kind":"no_return","source":"Larkin is last eastbound exit before the bore (Hyde overpass); includes south sidewalk; digitized from imagery 2026-11-28"},"geometry":{"type":"Polygon","coordinates":[[[-122.4178165,37.7963056],[-122.4112525,37.7971429],[-122.4112695,37.7972194],[-122.4178277,37.7963885],[-122.4200049,37.796115],[-122.419979,37.7959956],[-122.4192826,37.7961052],[-122.4178165,37.7963056]]]}}
 ]
 }

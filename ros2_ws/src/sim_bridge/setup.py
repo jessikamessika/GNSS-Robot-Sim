@@ -10,6 +10,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/launch', ['launch/replay.launch.py']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -24,7 +25,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'gnss_replay = sim_bridge.gnss_replay:main'
-        ],
+            'gnss_replay = sim_bridge.gnss_replay:main',
+            'odom_replay = sim_bridge.odom_replay:main',        ],
     },
 )

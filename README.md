@@ -4,9 +4,7 @@
 
 This project fuses noisy GNSS with odometry in a Kalman filter, then turns the filter's own uncertainty into a safety buffer. The robot stops before a no-go zone when it is unsure, instead of trusting a bad position fix. It runs in two places: a simulation of a real San Francisco construction detour, and a camera-based landmark demo that is moving onto a small robot car.
 
-<!-- PLACEHOLDER (hero): demo GIF or video still, ~800 px wide. Suggested: 6 s clip from the Foxglove replay or the handheld demo.
-     ![Demo](docs/media/hero.gif) -->
-> **[PLACEHOLDER: hero GIF or video still]**
+![Simulated robot following the Broadway Tunnel detour in Foxglove, with a GNSS outage at Larkin Street](app/public/media/SF_demo_Foxglove_02.gif)
 
 ## The problem
 
@@ -24,8 +22,7 @@ The scenario here is real: the [Broadway Tunnel south bore closure](https://www.
 
 **Result:** in the urban canyon scenario, the filter cut wrong turns at the Larkin corner from about **41% (raw GNSS) to 16%** (500 runs).
 
-<!-- PLACEHOLDER (figure): Larkin turn plot. Existing candidate: app/public/media/step3_larkin_urban_canyon.png -->
-> **[PLACEHOLDER: Larkin corner figure, raw GNSS vs. filter vs. truth]**
+<img src="app/public/media/step3_larkin_urban_canyon.png" width="520" alt="Larkin corner, urban canyon: raw GNSS fixes scatter by several metres while the Kalman filter stays close to the true path">
 
 ### 2. Landmark localization demo (`demo/`)
 - A camera detects printed ArUco markers placed at surveyed positions on a floor mat (OpenCV, `solvePnP`).
@@ -36,18 +33,15 @@ The scenario here is real: the [Broadway Tunnel south bore closure](https://www.
 
 Runs today as a handheld laptop-webcam demo. Next: on a SunFounder PiCar-X with a Raspberry Pi 5.
 
-<!-- PLACEHOLDER (photo): handheld demo screenshot (camera view + live top-down map panel) -->
-> **[PLACEHOLDER: handheld demo screenshot]**
+![Handheld demo: webcam detects marker ID 2, and the live map shows the position estimate inside the no-go band with STOP](app/public/media/Marker_demo_screenshot_20261206.png)
 
-<!-- PLACEHOLDER (photo): PiCar-X on the printed mat, once built -->
-> **[PLACEHOLDER: robot on the printed mat]**
+<!-- TODO: add a photo of the PiCar-X on the printed mat once it's built -->
 
 ### 3. ROS 2 replay (`ros2_ws/`)
 - Exports simulated runs to CSV and replays them as ROS 2 Jazzy topics (`/gnss/fix`, `/odom`) from a Docker container.
 - Records rosbags (MCAP) and visualizes them in Foxglove through `foxglove_bridge`.
 
-<!-- PLACEHOLDER (figure): Foxglove screenshot of the Larkin outage replay -->
-> **[PLACEHOLDER: Foxglove screenshot]**
+![Foxglove: odometry speed plot and GNSS fixes on the map after the Larkin turn](app/public/media/Foxglove_after_turn_20261203_cropped.png)
 
 ## Status and next steps
 

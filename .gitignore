@@ -17,3 +17,10 @@ ros2_ws/install/
 ros2_ws/log/
 ros2_ws/build/
 ros2_ws/bags/
+
+# Linter cache (for the upcoming ruff step)
+.ruff_cache/
+# Secrets, if you ever add API keys
+.env
+# Print splits of the marker sheet (regenerate from make_marker_sheet.py)
+demo/markers/marker_sheet-*.pdf

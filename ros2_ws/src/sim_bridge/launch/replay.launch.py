@@ -18,10 +18,9 @@ def generate_launch_description():
         Node(package="sim_bridge", executable="gnss_replay",
              parameters=[{"csv_path": PathJoinSubstitution([data, "gnss.csv"]),
                           "rate_hz": 1.0}]),
-        # TODO: add a second Node(...) for odom_replay, pointing at odom.csv, rate 10.0.
         Node(package="sim_bridge", executable="odom_replay",
              parameters=[{"csv_path": PathJoinSubstitution([data, "odom.csv"]),
                           "rate_hz": 10.0}]),
-        # Foxglove's websocket bridge, so you can watch it all in Foxglove (Session 5).
+        # Foxglove's websocket bridge, for live visualization in Foxglove.
         Node(package="foxglove_bridge", executable="foxglove_bridge"),
     ])

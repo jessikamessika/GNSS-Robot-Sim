@@ -1,4 +1,4 @@
-"""Named presets. Every number is a starting guess; see the step 2 doc for where each comes from."""
+"""Named presets. Every number is a starting guess; tune against real receiver/odometry data."""
 
 GOOD_ODO = dict(speed_scale_sigma=0.01, heading_drift_dps=0.02, speed_noise=0.05,
                 heading_noise_deg=0.5)

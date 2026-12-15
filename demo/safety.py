@@ -1,4 +1,4 @@
-"""Part 3: a still-standing predict, and the stop rule. Numpy + Shapely only.
+"""A still-standing predict, and the stop rule. Numpy + Shapely only.
 
 Map frame and units as in landmarks.py (metres, x along the mat).
 """
@@ -9,12 +9,12 @@ from shapely.geometry import Point, Polygon
 def predict_still(kf, dt, q):
     """Predict for a handheld camera with no odometry: "I think I'm where I was, but less sure".
 
-    kf: your KalmanFilter, state [x, y]
+    kf: KalmanFilter, state [x, y]
     dt: seconds since the last frame
     q:  m per sqrt(second). After 1 s with no markers, sigma has grown by about q.
     """
     F = np.eye(2)                  # position carries over unchanged
-    u = np.zeros(2)                # no commanded motion (nobody tells us where your hands go)
+    u = np.zeros(2)                # no commanded motion (a handheld camera has no odometry)
     Q = q**2 * dt * np.eye(2)      # variance grows with TIME: 30 fps and 10 fps give the same
                                    # growth per second (a random walk, like a drifting benchmark)
     kf.predict(F, u, Q)

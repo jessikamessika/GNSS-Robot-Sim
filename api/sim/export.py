@@ -29,7 +29,7 @@ def export(scenario="urban_canyon", seed=0):
     out.mkdir(parents=True, exist_ok=True)
 
     # GNSS: one row per fix (1 or 10 Hz). Outage rows stay in, as nan.
-    # Real receivers report lat/lon (WGS84), so we do too. UTM kept for your own analysis.
+    # Real receivers report lat/lon (WGS84), so we do too. UTM kept for offline analysis.
     lon, lat = Transformer.from_crs(32610, 4326, always_xy=True).transform(x_fix, y_fix)
     sigma = np.full(len(t_fix), cfg["gnss"]["sigma_m"])
     np.savetxt(out / "gnss.csv", np.column_stack([t_fix, lat, lon, x_fix, y_fix, sigma]),
@@ -42,7 +42,7 @@ def export(scenario="urban_canyon", seed=0):
                delimiter=",", fmt="%.4f", comments="",
                header="t_s,speed_mps,heading_rad")
 
-    # Truth: never published to ROS, only read by your analysis.
+    # Truth: never published to ROS, only read by offline analysis.
     np.savetxt(out / "truth.csv", np.column_stack([traj.t, traj.x, traj.y]),
                delimiter=",", fmt="%.4f", comments="",
                header="t_s,true_easting_m,true_northing_m")

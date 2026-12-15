@@ -1,7 +1,7 @@
 """A robot that drives the detour at a constant speed.
 
 Two copies of the route:
-- truth_path: your digitized sidewalk route, untouched. All errors are measured against it
+- truth_path: the hand-digitized sidewalk route, untouched. All errors are measured against it
   (and it is the Phase 1 truth path).
 - steer_path: a simplified copy (Douglas-Peucker, 0.5 m) that the robot actually drives.
   It drops the tiny curb-ramp vertices so heading doesn't twitch, and never strays

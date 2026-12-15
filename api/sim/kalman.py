@@ -73,7 +73,7 @@ def track_2d(x0, y0, t, t_fix, x_fix, y_fix, speed, heading, dt, q, r, p0=0.1):
             i = k // step            # which fix: step 20 -> fix 2
             if i < len(t_fix):       # safety: don't read past the last fix
                 z = np.array([x_fix[i], y_fix[i]])
-                kf.update(z, I2, R)  # your update already skips NaN (outages)
+                kf.update(z, I2, R)  # update() skips NaN fixes (outages)
 
         # 4c. STORE: what the filter believes at step k
         xs[k] = kf.x[0] # store coords in kf object's x array

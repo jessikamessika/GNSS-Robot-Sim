@@ -19,7 +19,7 @@ class LarkinTurn:
         self.s_turn = s                         # along the route (m), ~139 m
         self.corner = np.array([corner.x, corner.y])
         self.u = u / np.linalg.norm(u)          # unit vector pointing east along Broadway
-        self.margin = route.distance(no_return)  # 2.7 m, the step 1 key number
+        self.margin = route.distance(no_return)  # 2.7 m: closest approach of route to no-return zone
         self.route = route
 
     def straight_on_path(self, past_m=40.0):

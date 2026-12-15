@@ -1,4 +1,4 @@
-"""Step 2: drive the route, fake the sensors, look at the Larkin turn.
+"""Drive the route, simulate the sensors, score the Larkin turn (Monte Carlo).
 
 Run from the repo root:
     uv run python -m api.sim.run_once                  # plot + Monte Carlo table
@@ -17,7 +17,7 @@ from api.sim.scenarios import SCENARIOS
 from api.sim.sensors import GnssSensor, Odometry, dead_reckon, hold_last
 from api.sim.kalman import track_2d
 
-# Filter tuning (see Part 4). r is set per scenario as a multiple of the GNSS sigma.
+# Filter tuning. r is set per scenario as a multiple of the GNSS sigma.
 KF_2D = dict(q=0.02, r_per_sigma=2.0)
 # filter tuning tests
 #KF_2D = dict(q=0.006, r_per_sigma=1.0) # trust odo
@@ -67,7 +67,7 @@ def plot(scene, robot, turn, scenario, seed=0):
     fig, ax = plt.subplots(figsize=(8, 8))
     x, y = scene["no_return"].exterior.xy
     ax.fill(x, y, color="tab:orange", alpha=0.35, label="No-return zone")
-    ax.plot(*robot.truth_path.xy, color="black", lw=2, label="Truth path (your route)")
+    ax.plot(*robot.truth_path.xy, color="black", lw=2, label="Truth path")
     ax.plot(*r["dr"], color="tab:blue", lw=1.5, label="Dead reckoning (odometry only)")
     ax.scatter(*r["fixes"], s=18, color="tab:red", zorder=3, label="Raw GNSS fixes")
     ax.plot(*r["kf"], color="tab:green", lw=2, label="Kalman filter (2-state)")

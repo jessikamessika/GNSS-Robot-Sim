@@ -1,4 +1,4 @@
-"""Step 3 tests: the spec your filter must meet. Run one part at a time, e.g.
+"""Kalman filter tests. Run one group at a time, e.g.
     uv run pytest api/tests/test_kalman.py -k part1
 """
 import numpy as np

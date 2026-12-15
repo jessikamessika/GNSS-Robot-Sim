@@ -1,4 +1,4 @@
-"""Tests for Part 3 (safety.py). No camera needed.
+"""Tests for safety.py. No camera needed.
     python -m pytest demo/test_safety.py -k part3a     (predict_still)
     python -m pytest demo/test_safety.py -k part3b     (safety_radius)
     python -m pytest demo/test_safety.py -k part3c     (must_stop)

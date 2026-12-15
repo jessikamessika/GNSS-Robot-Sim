@@ -1,4 +1,4 @@
-"""Part 3: handheld landmark demo. Webcam + YOUR filter + live top-down map.  (Given; plumbing.)
+"""Handheld landmark demo: webcam + Kalman filter + live top-down map.
 Usage:  python demo/handheld.py        keys: q = quit, r = reset the filter
 
 Hold the laptop with the webcam facing the map's +x direction (heading 0) and walk it toward
@@ -21,9 +21,9 @@ from api.sim.kalman import KalmanFilter  # noqa: E402
 SIDE_M = 0.043     # <-- black square, ruler (0.070 for the printed sheet)
 F_PX = 2138        # <-- from calibrate_focal.py
 HEADING = 0.0      # camera faces the map's +x axis
-Q = 0.10           # m per sqrt(s): how fast your belief loosens with no markers
+Q = 0.10           # m per sqrt(s): how fast the belief loosens with no markers
 P0 = 0.30          # m, 1-sigma start uncertainty
-K_SIGMA = 3.0      # safety buffer = K_SIGMA x long-axis sigma (your P is overconfident; Step 3)
+K_SIGMA = 3.0      # safety buffer = K_SIGMA x long-axis sigma (the filter's P is overconfident in urban GNSS)
 
 HERE = Path(__file__).parent
 CFG = json.loads((HERE / "zone.json").read_text())

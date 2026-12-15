@@ -1,8 +1,8 @@
-"""Tests for Part 2 (landmarks.py). No camera needed.
+"""Tests for landmarks.py. No camera needed.
 Run one group at a time while you work:
     python -m pytest demo/test_landmarks.py -k part2a     (landmark_fix)
     python -m pytest demo/test_landmarks.py -k part2b     (fix_noise)
-    python -m pytest demo/test_landmarks.py -k part2c     (fuse_markers, uses YOUR KalmanFilter)
+    python -m pytest demo/test_landmarks.py -k part2c     (fuse_markers)
 """
 import sys
 from pathlib import Path

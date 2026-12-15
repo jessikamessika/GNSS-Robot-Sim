@@ -10,7 +10,7 @@ This project fuses noisy GNSS with odometry in a Kalman filter, then turns the f
 
 Delivery robots on city sidewalks need to know where they are to within a metre or two. In downtown streets, buildings block and reflect satellite signals, so GNSS error grows to several metres and can disappear entirely. Wheel odometry fills the gaps but drifts. A robot that misjudges its position by 3 m at the wrong corner ends up somewhere it can't come back from.
 
-The scenario here is real: the [Broadway Tunnel south bore closure](https://www.sfmta.com/traffic-impacts-chinatown-public-health-center-construction) in San Francisco (SFMTA, Stage 1). An eastbound sidewalk robot has to leave Broadway at Larkin Street and follow the official detour (Larkin → Pacific → Powell → Broadway). Past the Larkin corner there is no safe way back, and the sidewalk route passes only **2.7 m** from that no-return zone.
+The scenario here is real: the [Broadway Tunnel south bore closure ↗](https://www.sfmta.com/traffic-impacts-chinatown-public-health-center-construction) in San Francisco (SFMTA, Stage 1). An eastbound sidewalk robot has to leave Broadway at Larkin Street and follow the official detour (Larkin → Pacific → Powell → Broadway). Past the Larkin corner there is no safe way back, and the sidewalk route passes only **2.7 m** from that no-return zone.
 
 ## What it does
 

@@ -1,0 +1,77 @@
+"""Pi camera marker check, headless (no screen needed). Run over SSH on the car.
+
+Usage (from the repo root):
+  python3 demo/pi_see_markers.py                 print ID, range, bearing for every marker seen
+  python3 demo/pi_see_markers.py --calibrate 0.50   marker exactly 0.50 m ahead: prints F_PX for this camera
+  python3 demo/pi_see_markers.py --save          also writes demo/last_frame.jpg (copy it to the Mac to look)
+Ctrl+C to quit.
+"""
+import argparse
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+from picamera2 import Picamera2
+
+from markers import make_detector, camera_matrix, measure
+
+SIDE_M = 0.070            # black square side on the mat, ruler-measured
+F_PX = 500                # placeholder: replace with the --calibrate result for the Pi camera
+SIZE = (1296, 972)        # full field of view on the ov5647 (2x2 binned mode)
+
+
+def open_camera(size=SIZE):
+    cam = Picamera2()
+    cam.configure(cam.create_video_configuration(main={"size": size, "format": "RGB888"}))
+    cam.start()
+    time.sleep(1.0)       # let exposure settle
+    return cam
+
+
+def side_px(corners):
+    """Mean side length of one detected marker, in pixels."""
+    c = np.asarray(corners, dtype=float)
+    return float(np.mean(np.linalg.norm(c - np.roll(c, 1, axis=0), axis=1)))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--calibrate", type=float, metavar="DIST_M",
+                    help="known distance (m) from camera to a marker facing it square-on")
+    ap.add_argument("--save", action="store_true", help="save demo/last_frame.jpg each second")
+    args = ap.parse_args()
+
+    cam = open_camera()
+    det = make_detector()
+    K = camera_matrix(F_PX, SIZE[0], SIZE[1])
+    f_samples, last_save = [], 0.0
+    try:
+        while True:
+            frame = cam.capture_array()                  # RGB888 = BGR byte order, what OpenCV expects
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            seen = measure(gray, det, K, SIDE_M)
+            if args.calibrate:
+                for m in seen:
+                    f_samples.append(side_px(m["corners"]) * args.calibrate / SIDE_M)
+                if f_samples:
+                    print(f"F_PX = {np.median(f_samples[-30:]):.0f}   ({len(f_samples)} samples)")
+                else:
+                    print("no marker")
+            else:
+                print("   ".join(f'ID {m["id"]}: {m["range"]:.2f} m, {m["bearing_deg"]:+.0f} deg'
+                                 for m in seen) or "no marker")
+            if args.save and time.time() - last_save > 1.0:
+                for m in seen:
+                    cv2.polylines(frame, [m["corners"].astype(int)], True, (0, 255, 0), 3)
+                cv2.imwrite(str(Path(__file__).parent / "last_frame.jpg"), frame)
+                last_save = time.time()
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cam.stop()
+
+
+if __name__ == "__main__":
+    main()

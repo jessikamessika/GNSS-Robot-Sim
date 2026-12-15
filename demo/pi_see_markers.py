@@ -17,7 +17,7 @@ from picamera2 import Picamera2
 from markers import make_detector, camera_matrix, measure
 
 SIDE_M = 0.070            # black square side on the mat, ruler-measured
-F_PX = 500                # placeholder: replace with the --calibrate result for the Pi camera
+F_PX = 1221                # placeholder: replace with the --calibrate result for the Pi camera
 SIZE = (1296, 972)        # full field of view on the ov5647 (2x2 binned mode)
 
 

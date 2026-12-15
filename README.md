@@ -66,7 +66,6 @@ api/
   tests/      pytest suite for the scene, sim, and filter
 app/          map viewer (in progress); public/data holds the WGS84 scene
 demo/         ArUco landmark localization, safety stop, handheld demo + tests
-docs/         step-by-step build notes for each phase
 ros2_ws/      ROS 2 Jazzy workspace (Docker), sim_bridge replay package
 ```
 

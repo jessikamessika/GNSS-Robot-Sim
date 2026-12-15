@@ -24,3 +24,10 @@ ros2_ws/bags/
 .env
 # Print splits of the marker sheet (regenerate from make_marker_sheet.py)
 demo/markers/marker_sheet-*.pdf
+
+# Learning material kept locally, not published
+docs/
+ros2_ws/skeletons/
+
+# Draft spec, kept local until filled in
+/SPEC.md

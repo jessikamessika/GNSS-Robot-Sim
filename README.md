@@ -1,5 +1,7 @@
 # GNSS-Robot-Sim
 
+[![tests](https://github.com/jessikamessika/GNSS-Robot-Sim/actions/workflows/tests.yml/badge.svg)](https://github.com/jessikamessika/GNSS-Robot-Sim/actions/workflows/tests.yml)
+
 **Can a sidewalk robot tell when it doesn't know where it is, and stop before it's too late?**
 
 This project fuses noisy GNSS with odometry in a Kalman filter, then turns the filter's own uncertainty into a safety buffer. The robot stops before a no-go zone when it is unsure, instead of trusting a bad position fix. It runs in two places: a simulation of a real San Francisco construction detour, and a camera-based landmark demo that is moving onto a small robot car.

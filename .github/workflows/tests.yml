@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: System library for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y libgl1
+
+      - name: Install dependencies (locked)
+        run: uv sync --locked
+
+      - name: Run tests (simulation, filter, camera demo)
+        run: uv run pytest -v

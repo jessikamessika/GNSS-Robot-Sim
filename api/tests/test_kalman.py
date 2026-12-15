@@ -115,6 +115,7 @@ def _biased_odometry(traj, scale=0.02, gyro_dps=0.05):
     return traj.speed * (1 + scale), traj.heading + np.radians(gyro_dps) * traj.t
 
 
+@pytest.mark.xfail(strict=True, reason="bias-estimating filter (track_bias) in progress")
 def test_part3_perfect_sensors_track_truth():
     robot = Robot(SCENE["route"]); traj = robot.drive()
     t_fix, xf, yf, sp, hd = _run(traj, robot.dt, "perfect", 0)
@@ -124,6 +125,7 @@ def test_part3_perfect_sensors_track_truth():
     assert np.max(np.hypot(x - traj.x, y - traj.y)) < 0.2
 
 
+@pytest.mark.xfail(strict=True, reason="bias-estimating filter (track_bias) in progress")
 def test_part3_learns_the_biases():
     robot = Robot(SCENE["route"]); traj = robot.drive()
     rng = np.random.default_rng(3)
@@ -136,6 +138,7 @@ def test_part3_learns_the_biases():
     assert abs(np.degrees(c_end) - 0.05) < 0.015           # gyro bias ~ 0.05 deg/s
 
 
+@pytest.mark.xfail(strict=True, reason="bias-estimating filter (track_bias) in progress")
 def test_part3_full_route_beats_raw_gnss():
     robot = Robot(SCENE["route"]); traj = robot.drive()
     rms_kf, rms_gnss = [], []

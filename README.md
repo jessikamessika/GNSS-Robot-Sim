@@ -70,19 +70,17 @@ ros2_ws/      ROS 2 Jazzy workspace (Docker), sim_bridge replay package
 
 ## Quick start
 
-Needs Python 3.12+ and [uv](https://docs.astral.sh/uv/). Each command below can be pasted on its own; run them from the repo root.
+Needs Python 3.12+ and [uv](https://docs.astral.sh/uv/). Run from the repo root.
 
 ```bash
-uv sync                                  # install dependencies
-uv run pytest                            # simulation + filter tests
+uv sync                                  # install dependencies (incl. OpenCV for the camera demo)
+uv run pytest                            # all tests: scene, simulation, filter, camera demo
 uv run python -m api.sim.run_once        # Monte Carlo table + Larkin plot
 ```
 
-Landmark demo (needs a webcam and printed markers from `demo/markers/marker_sheet.pdf`, printed at 100%):
+Landmark demo (needs a webcam and markers printed at 100% from `demo/markers/marker_sheet.pdf`):
 
 ```bash
-uv pip install opencv-python
-uv run pytest demo
 uv run python demo/handheld.py           # q = quit, r = reset the filter
 ```
 

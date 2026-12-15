@@ -1,7 +1,7 @@
 [project]
 name = "gnss-robot-sim"
 version = "0.1.0"
-description = "Add your description here"
+description = "GNSS + odometry Kalman filter localization with an uncertainty-aware safety stop, simulated on a real San Francisco construction detour"
 readme = "README.md"
 authors = [
     { name = "jessikamessika", email = "jess.jm.zhang@gmail.com" }
@@ -15,19 +15,22 @@ dependencies = [
     "shapely>=2.2.0",
 ]
 
-[project.scripts]
-gnss-robot-sim = "gnss_robot_sim:main"
-
-[build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
-build-backend = "uv_build"
+[tool.uv]
+# Research code run from the repo root, not an installable library.
+package = false
+# Install the camera demo deps by default too (plain `uv sync`)
+default-groups = ["dev", "demo"]
 
 [dependency-groups]
 dev = [
     "jupyter>=1.1.1",
     "pytest>=9.2.0",
 ]
+# Camera demo in demo/
+demo = [
+    "opencv-python>=4.10",
+]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
-testpaths = ["api/tests"]
+pythonpath = [".", "demo"]
+testpaths = ["api/tests", "demo"]

@@ -18,8 +18,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from api.sim.kalman import KalmanFilter  # noqa: E402
 
-SIDE_M = 0.043     # <-- black square, ruler (0.070 for the printed sheet)
-F_PX = 2138        # <-- from calibrate_focal.py
+SIDE_M = 0.070     # black square side, printed sheet (0.043 for the phone screen)
+F_PX = 1477        # from calibrate_focal.py
 HEADING = 0.0      # camera faces the map's +x axis
 Q = 0.10           # m per sqrt(s): how fast the belief loosens with no markers
 P0 = 0.30          # m, 1-sigma start uncertainty

@@ -4,8 +4,8 @@ Usage:  python demo/see_markers.py   (q to quit)
 import cv2
 from markers import make_detector, camera_matrix, measure
 
-SIDE_M = 0.043   # <-- black square, measured with a ruler
-F_PX = 2138       # <-- from calibrate_focal.py
+SIDE_M = 0.070   # black square side, measured with a ruler
+F_PX = 1477       # from calibrate_focal.py
 
 cap = cv2.VideoCapture(0)
 det = make_detector()

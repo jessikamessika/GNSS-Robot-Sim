@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 from markers import make_detector
 
-SIDE_M = 0.043   # <-- your ruler measurement of the black square, in metres
-DIST_M = 0.495    # <-- camera-to-wall distance, in metres
+SIDE_M = 0.070   # black square side, measured with a ruler (m)
+DIST_M = 0.559    # camera-to-marker distance (m)
 
 cap = cv2.VideoCapture(0)
 det = make_detector()
@@ -22,7 +22,7 @@ while len(sizes) < 60:
     if not ok:
         raise SystemExit("No camera image. Check System Settings > Privacy & Security > Camera.")
     corners, ids, _ = det.detectMarkers(frame)
-    if ids is not None:
+    if ids is not None and len(corners) > 0:
         c = corners[0].reshape(4, 2)
         sides = [np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4)]
         sizes.append(np.mean(sides))

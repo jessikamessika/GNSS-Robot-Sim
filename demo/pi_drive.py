@@ -131,9 +131,12 @@ def run(px, args):
     mat = load_mat()
     mm = mat["markers"]
     h0 = np.radians(mat["start_heading_deg"])
-    head = make_heading(not args.no_imu, h0)
     fox = open_stream(not args.no_stream)
     cam = open_camera()
+    if fox:
+        # The server only lives while this script runs, so connect Foxglove BEFORE the car drives.
+        input("Connect Foxglove to ws://picarx.local:8765 now, then press Enter (car must sit still)...")
+    head = make_heading(not args.no_imu, h0)
     det = make_detector()
     K = camera_matrix(F_PX, SIZE[0], SIZE[1])
     kf = KalmanFilter(mat["start"], np.eye(2) * P0_M ** 2)
@@ -242,6 +245,11 @@ def run(px, args):
         print(f"\nSTOP: {reason or 'Ctrl+C'}")
         print(f"estimate x {kf.x[0]:.3f} y {kf.x[1]:.3f} m   camera {frames / secs:.1f} Hz   "
               f"gyro {head.hz:.0f} Hz   log {log_path.name}")
+        if fox:
+            try:
+                input("Foxglove still connected: look at the plots, then press Enter to close the stream...")
+            except (KeyboardInterrupt, EOFError):
+                pass
 
 
 def main():

@@ -38,13 +38,13 @@ from api.sim.kalman import KalmanFilter  # noqa: E402
 POWER = 20               # motor power 0-100 for px.forward()
 SPEED_MPS = 0.20         # PLACEHOLDER: replace with your --speed-test mean at POWER
 STEER_RIGHT_DEG = 30     # full right lock for px.set_dir_servo_angle (SunFounder: + = right)
-WHEELBASE_M = 0.10       # front-to-rear axle, only used with --no-imu. Measure it.
-TURN_X = 0.95            # start the turn here (camera x). Build guide: 1.355 - R - 0.10
+TURN_RADIUS_M = 0.28     # camera's circle at full right lock (Jess, Dec 19: 57.0 / 56.8 / 55.5 cm diameters)
+TURN_X = 0.97            # start the turn here (camera x) = 1.355 - TURN_RADIUS_M - 0.10
 TURN_DEG = 75            # stop turning after this much heading change (the gyro measures it)
 TURN_MAX_S = 3.0         # ...or after this long, whichever comes first
 ULTRASONIC_STOP_CM = 15  # hard backup stop
 P0_M = 0.02              # start-box placement doubt, 1 sigma
-Q_POS = 0.05             # m per sqrt(s): speed error, wheel slip
+Q_POS = 0.02             # m per sqrt(s): speed error, wheel slip. [My read] ~3% speed error over a 3 s drive; tune from Section 8 runs
 K_SIGMA = 3.0            # safety buffer = K_SIGMA x long-axis sigma
 BACKSIGHT_DEG = 3.0      # two-marker heading noise, 1 sigma [My read: start here, tune]
 MODEL_Q_DEG2_S = 4.0     # steering-model heading doubt growth (--no-imu) [My read]
@@ -53,14 +53,16 @@ CAL_S = 3.0              # gyro bias calibration, car still in the start box
 
 
 class ModelHeading:
-    """--no-imu: heading from the steering angle (bicycle model). Same interface as HeadingThread."""
+    """--no-imu: heading from the steering angle (measured turning circle). Same interface as HeadingThread."""
 
     def __init__(self, h0):
         self.h, self.var, self.steer_deg, self.hz = h0, np.radians(1.0) ** 2, 0.0, 0.0
 
     def step(self, speed, dt):
-        # bicycle model: yaw rate = v / L * tan(steer). Right steer (+) turns clockwise (-).
-        self.h = float(wrap_angle(self.h - speed / WHEELBASE_M * np.tan(np.radians(self.steer_deg)) * dt))
+        # circle model: at full lock the camera drives a circle of TURN_RADIUS_M, so yaw rate = v / R.
+        # Right steer (+) turns clockwise (heading goes down). Straight = no turn.
+        if self.steer_deg:
+            self.h = float(wrap_angle(self.h - np.sign(self.steer_deg) * speed / TURN_RADIUS_M * dt))
         self.var += np.radians(1.0) ** 2 * MODEL_Q_DEG2_S * dt
 
     def snapshot(self):
@@ -120,8 +122,7 @@ def run(px, args):
     det = make_detector()
     K = camera_matrix(F_PX, SIZE[0], SIZE[1])
     kf = KalmanFilter(mat["start"], np.eye(2) * P0_M ** 2)
-    zone = [[mat["red_line_x"], 0.0], [mat["size"][0], 0.0],
-            [mat["size"][0], mat["size"][1]], [mat["red_line_x"], mat["size"][1]]]
+    zone = mat["red_zone"]                      # the printed red polygon (Larkin turn passes south of it)
     turn_half_width = (mat["turn_zone_x"][1] - mat["turn_zone_x"][0]) / 2
     if SPEED_MPS == 0.20:
         print("NOTE: SPEED_MPS is still the 0.20 placeholder. Run --speed-test first.")

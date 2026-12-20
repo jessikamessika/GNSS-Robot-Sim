@@ -1,9 +1,50 @@
 {
   "_note": "Printed mat v3, metres from the bottom-left corner, x right (driving direction), y up. Marker positions tape-measured by Jess, Dec 19 2026.",
-  "size": [1.524, 0.457],
-  "markers": {"0": [0.548, 0.391], "1": [0.798, 0.391], "2": [1.049, 0.391]},
-  "start": [0.336, 0.254],
+  "size": [
+    1.524,
+    0.457
+  ],
+  "markers": {
+    "0": [
+      0.548,
+      0.391
+    ],
+    "1": [
+      0.798,
+      0.391
+    ],
+    "2": [
+      1.049,
+      0.391
+    ]
+  },
+  "start": [
+    0.336,
+    0.254
+  ],
   "start_heading_deg": 0.0,
   "red_line_x": 1.355,
-  "turn_zone_x": [1.00, 1.35]
+  "turn_zone_x": [
+    1.0,
+    1.35
+  ],
+  "red_zone": [
+    [
+      1.355,
+      0.228
+    ],
+    [
+      1.524,
+      0.228
+    ],
+    [
+      1.524,
+      0.313
+    ],
+    [
+      1.355,
+      0.313
+    ]
+  ],
+  "_red_zone_note": "Printed red no-return polygon, approx box from the mat spec (x 1353-1360 mm, y 144-229 mm from the top). The car may turn south onto Larkin below it."
 }

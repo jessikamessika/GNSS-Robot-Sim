@@ -5,6 +5,8 @@ Usage (from the repo root):
   python3 demo/pi_see_markers.py --calibrate 0.50   marker exactly 0.50 m ahead: prints F_PX for this camera
   python3 demo/pi_see_markers.py --save          also writes demo/last_frame.jpg (copy it to the Mac to look)
   python3 demo/pi_see_markers.py --spacing       distance between each pair of markers seen (check bar)
+  python3 demo/pi_see_markers.py --pose          first point the camera at the mat pose (car_frame.py)
+  python3 demo/pi_see_markers.py --pan -25       ...or try another pan/tilt (also --tilt -25). Run `sudo -v` first.
 Ctrl+C to quit.
 """
 import argparse
@@ -41,7 +43,7 @@ def spacing_line(seen):
     Compare with the tape-measured spacing on the mat. It doesn't depend on where the car
     is or how the camera is tilted, so it checks F_PX and SIDE_M on their own."""
     if len(seen) < 2:
-        return "need 2 markers in view"
+        return "need 2 markers in view, seeing: " + (" ".join(f'ID {m["id"]}' for m in seen) or "none")
     parts = []
     for i, a in enumerate(seen):
         for b in seen[i + 1:]:
@@ -57,9 +59,24 @@ def main():
     ap.add_argument("--calibrate", type=float, metavar="DIST_M",
                     help="known distance (m) from camera to a marker facing it square-on")
     ap.add_argument("--save", action="store_true", help="save demo/last_frame.jpg each second")
+    ap.add_argument("--pose", action="store_true", help="set the mat pose from car_frame.py first")
+    ap.add_argument("--pan", type=float, help="pan setting to try (Jess's car: negative = left)")
+    ap.add_argument("--tilt", type=float, help="tilt setting to try (Jess's car: negative = down)")
     ap.add_argument("--spacing", action="store_true",
                     help="print the measured distance between every pair of markers in view")
     args = ap.parse_args()
+
+    if args.pose or args.pan is not None or args.tilt is not None:
+        from car_frame import PAN_SETTING, TILT_SETTING
+        from picarx import Picarx                         # needs `sudo -v` first
+        px = Picarx()
+        pan = PAN_SETTING if args.pan is None else args.pan
+        tilt = TILT_SETTING if args.tilt is None else args.tilt
+        px.set_cam_pan_angle(pan)
+        px.set_cam_tilt_angle(tilt)
+        px.set_dir_servo_angle(0)
+        print(f"camera pose: pan {pan:+.0f}, tilt {tilt:+.0f}")
+        time.sleep(0.5)
 
     cam = open_camera()
     det = make_detector()

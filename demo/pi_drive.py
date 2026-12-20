@@ -36,15 +36,19 @@ from api.sim.kalman import KalmanFilter  # noqa: E402
 
 # ---- Settings to tune on your car (all [Unverified] until you measure them) ----------------
 POWER = 20               # motor power 0-100 for px.forward()
-SPEED_MPS = 0.20         # PLACEHOLDER: replace with your --speed-test mean at POWER
+CAL_VOLTS = None         # battery voltage during the speed test. Set it (e.g. 8.05) to scale speed by battery
+SPEED_MPS = 0.25813      # --speed-test mean at POWER (Dec 19: 0.270/0.257/0.255/0.253/0.255, sd 0.007 = 2.7%)
 STEER_RIGHT_DEG = 30     # full right lock for px.set_dir_servo_angle (SunFounder: + = right)
 TURN_RADIUS_M = 0.28     # camera's circle at full right lock (Jess, Dec 19: 57.0 / 56.8 / 55.5 cm diameters)
 TURN_X = 0.97            # start the turn here (camera x) = 1.355 - TURN_RADIUS_M - 0.10
 TURN_DEG = 75            # stop turning after this much heading change (the gyro measures it)
 TURN_MAX_S = 3.0         # ...or after this long, whichever comes first
 ULTRASONIC_STOP_CM = 15  # hard backup stop
+HOLD_GAIN = 2.0          # lane hold: degrees of steering per degree of heading error [My read: tune]
+LANE_GAIN = 1.5          # lane hold: radians of heading correction per metre off the lane line
+HOLD_MAX_DEG = 15        # lane hold never steers harder than this
 P0_M = 0.02              # start-box placement doubt, 1 sigma
-Q_POS = 0.02             # m per sqrt(s): speed error, wheel slip. [My read] ~3% speed error over a 3 s drive; tune from Section 8 runs
+Q_POS = 0.02             # m per sqrt(s): speed error, wheel slip. Speed sd 0.007 m/s over ~3 s -> ~0.012; 0.02 adds margin [My read]
 K_SIGMA = 3.0            # safety buffer = K_SIGMA x long-axis sigma
 BACKSIGHT_DEG = 3.0      # two-marker heading noise, 1 sigma [My read: start here, tune]
 MODEL_Q_DEG2_S = 4.0     # steering-model heading doubt growth (--no-imu) [My read]
@@ -89,6 +93,16 @@ def make_heading(use_imu, h0):
     return th
 
 
+def battery_volts():
+    """Battery voltage from the Robot HAT: ADC A4 behind a 20k/10k divider, so x3 (SunFounder
+    Robot HAT V4 docs). Speed per motor power drops as the battery drains. None if unreadable."""
+    try:
+        from robot_hat import ADC
+        return round(ADC("A4").read_voltage() * 3, 2)
+    except Exception:
+        return None
+
+
 def open_stream(enabled):
     if not enabled:
         return None
@@ -103,6 +117,7 @@ def open_stream(enabled):
 
 
 def speed_test(px, seconds):
+    print(f"battery {battery_volts()} V")
     input(f"Car in the start box, path clear. Press Enter to drive {seconds:.1f} s at power {POWER}...")
     px.set_dir_servo_angle(0)
     px.forward(POWER)
@@ -124,6 +139,13 @@ def run(px, args):
     kf = KalmanFilter(mat["start"], np.eye(2) * P0_M ** 2)
     zone = mat["red_zone"]                      # the printed red polygon (Larkin turn passes south of it)
     turn_half_width = (mat["turn_zone_x"][1] - mat["turn_zone_x"][0]) / 2
+    v = battery_volts()
+    print(f"battery {v} V" + ("   LOW: charge it, speed calibration won't hold" if v and v < 7.15 else ""))
+    global SPEED_MPS
+    if CAL_VOLTS and v:
+        # Motor speed ~ proportional to the voltage it gets (same PWM power, lower battery = slower).
+        SPEED_MPS = SPEED_MPS * v / CAL_VOLTS
+        print(f"speed scaled for battery: {SPEED_MPS:.3f} m/s ({v} V vs {CAL_VOLTS} V at calibration)")
     if SPEED_MPS == 0.20:
         print("NOTE: SPEED_MPS is still the 0.20 placeholder. Run --speed-test first.")
 
@@ -135,6 +157,7 @@ def run(px, args):
                   "n_seen", "used", "backsight", "ultrasonic_cm"])
 
     phase, reason, h_turn0, t_turn0, frames = "straight", "", None, None, 0
+    lane_y = mat["start"][1]                    # drive along the start line's y
     t0 = t_prev = time.time()
     px.set_dir_servo_angle(0)
     px.forward(POWER)
@@ -167,9 +190,13 @@ def run(px, args):
 
             # 4. decide
             buffer = safety_radius(kf.P, K_SIGMA)
+            x_est, y_est = kf.x
+            on_mat = -0.05 < x_est < mat["size"][0] + 0.05 and -0.05 < y_est < mat["size"][1] + 0.05
             dist = px.get_distance()
             if 0 < dist < ULTRASONIC_STOP_CM:
                 phase, reason = "stopped", f"ultrasonic {dist:.0f} cm"
+            elif not on_mat:
+                phase, reason = "stopped", "estimate left the mat"
             elif must_stop(kf.x, kf.P, zone, K_SIGMA)[0]:
                 phase, reason = "stopped", "buffer touches the red zone"
             elif phase == "straight" and args.mode == "turn" and kf.x[0] >= TURN_X:
@@ -184,6 +211,14 @@ def run(px, args):
                 turned = -np.degrees(wrap_angle(h - h_turn0))          # right turn = heading goes down
                 if turned >= TURN_DEG or now - t_turn0 > TURN_MAX_S:
                     phase, reason = "stopped", f"turned {turned:.0f} deg onto Larkin"
+
+            # 5. lane hold (gyro only): steer back toward the lane line, so a car that pulls
+            #    right still drives straight down Broadway. --no-imu keeps the wheels straight.
+            if phase == "straight" and not isinstance(head, ModelHeading):
+                want = np.clip(LANE_GAIN * (lane_y - y_est), -np.radians(10), np.radians(10))
+                err_deg = float(np.degrees(wrap_angle(want - h)))         # + = need to turn left
+                steer = float(np.clip(-HOLD_GAIN * err_deg, -HOLD_MAX_DEG, HOLD_MAX_DEG))
+                px.set_dir_servo_angle(steer)
 
             row = [round(now - t0, 3), phase, round(kf.x[0], 4), round(kf.x[1], 4), round(buffer, 4),
                    round(float(np.degrees(h)), 2), round(float(np.degrees(np.sqrt(var))), 2),

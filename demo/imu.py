@@ -9,6 +9,7 @@ Usage on the Pi (repo root):
   python3 demo/imu.py --still 60     sit still 60 s: prints bias, noise and drift (for q)
 """
 import argparse
+import threading
 import time
 
 import numpy as np
@@ -19,14 +20,18 @@ I2C_BUS = 1          # Robot HAT I2C = the Pi's GPIO2/GPIO3 bus = /dev/i2c-1
 
 class MPU6050:
     ADDR = 0x68
-    PWR_MGMT_1, GYRO_CONFIG, GYRO_ZOUT_H = 0x6B, 0x1B, 0x47
+    PWR_MGMT_1, CONFIG, GYRO_CONFIG, GYRO_ZOUT_H = 0x6B, 0x1A, 0x1B, 0x47
     LSB_PER_DPS = 131.0          # +-250 deg/s range (GYRO_CONFIG = 0), per the datasheet
+    DLPF_CFG = 3                 # built-in low-pass filter: gyro bandwidth 42 Hz, 4.8 ms delay
+                                 # (Register Map rev 4.0, register 26). Reset value 0 = 256 Hz,
+                                 # which lets motor vibration through faster than we read (100 Hz).
 
     def __init__(self):
         from smbus2 import SMBus
         self.bus = SMBus(I2C_BUS)
         self.bus.write_byte_data(self.ADDR, self.PWR_MGMT_1, 0x00)   # wake up (it boots asleep)
         self.bus.write_byte_data(self.ADDR, self.GYRO_CONFIG, 0x00)  # +-250 deg/s, finest steps
+        self.bus.write_byte_data(self.ADDR, self.CONFIG, self.DLPF_CFG)  # 42 Hz low-pass
         time.sleep(0.1)
 
     def yaw_rate(self):
@@ -54,6 +59,48 @@ def collect(imu, seconds, hz=100):
         rs.append(imu.yaw_rate())
         time.sleep(1.0 / hz)
     return np.array(ts), np.array(rs)
+
+
+class HeadingThread(threading.Thread):
+    """Reads the gyro ~100 times a second in the background and runs tracker.predict on
+    every reading, so the heading keeps up with turns however slow the camera is.
+
+    Use snapshot() to read the heading and backsight() to fuse a two-marker heading;
+    both take the lock so the two threads never touch the tracker at the same time.
+    """
+
+    def __init__(self, imu, tracker, hz=100):
+        super().__init__(daemon=True)
+        self.imu, self.tracker, self.period = imu, tracker, 1.0 / hz
+        self.lock = threading.Lock()
+        self.reads, self.t_start, self.running = 0, None, True
+
+    def run(self):
+        t_prev = self.t_start = time.time()
+        while self.running:
+            rate = self.imu.yaw_rate()
+            now = time.time()
+            with self.lock:
+                self.tracker.predict(rate, now - t_prev)
+            t_prev = now
+            self.reads += 1
+            time.sleep(max(0.0, self.period - (time.time() - now)))
+
+    def snapshot(self):
+        """(heading rad, variance rad^2), consistent with each other."""
+        with self.lock:
+            return self.tracker.h, self.tracker.var
+
+    def backsight(self, z, r_var):
+        with self.lock:
+            self.tracker.update(z, r_var)
+
+    @property
+    def hz(self):
+        return self.reads / max(1e-6, time.time() - (self.t_start or time.time()))
+
+    def stop(self):
+        self.running = False
 
 
 def main():

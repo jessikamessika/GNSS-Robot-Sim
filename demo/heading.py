@@ -38,18 +38,16 @@ class HeadingTracker:
 
     def predict(self, rate, dt):
         """Gyro step. rate: gyro z (rad/s, raw, bias NOT removed). dt: seconds."""
-        # YOUR CODE (2 lines):
-        #   heading moves by (rate - bias) * dt, then wrap it with wrap_angle
-        #   variance grows by q * dt (time, not steps, like predict_still)
+        #  heading moves by (rate - bias) * dt, then wrap it with wrap_angle
+        #  variance grows by q * dt (time, not steps, like predict_still)
         self.h = wrap_angle(self.h + (rate - self.bias) * dt)
         self.var += self.q * dt
 
     def update(self, z, r_var):
         """Absolute heading measurement z (radians), variance r_var (radians^2)."""
-        # YOUR CODE (4 lines): your Step 3 update, with every matrix shrunk to one number.
-        #   H = 1, so S = var + r_var and K = var / S.
-        #   The innovation y = z - h MUST go through wrap_angle (179 vs -179 deg is 2 deg, not 358).
-        #   Wrap h again after adding K * y.
+        #  H = 1, so S = var + r_var and K = var / S.
+        #  The innovation y = z - h MUST go through wrap_angle (179 vs -179 deg is 2 deg, not 358).
+        #  Wrap h again after adding K * y.
         y = wrap_angle(z - self.h)
         S = self.var + r_var
         K = self.var / S
@@ -88,11 +86,10 @@ def predict_drive(kf, speed, tracker, dt, q):
     Q has two parts: q^2 * dt in every direction (speed error, wheel slip), plus
     (distance * heading sigma)^2 sideways to the direction of travel.
     """
-    # YOUR CODE (~6 lines):
-    #   d = distance this step; u = d * [cos h, sin h]   (same as track_2d in kalman.py)
-    #   side = unit vector 90 deg LEFT of travel = [-sin h, cos h]
-    #   Q = q**2 * dt * I  +  (d**2 * tracker.var) * np.outer(side, side)
-    #   kf.predict(np.eye(2), u, Q)
+    #  d = distance this step; u = d * [cos h, sin h]   (same as track_2d in kalman.py)
+    #  side = unit vector 90 deg LEFT of travel = [-sin h, cos h]
+    #  Q = q**2 * dt * I  +  (d**2 * tracker.var) * np.outer(side, side)
+    #  kf.predict(np.eye(2), u, Q)
     d = speed * dt
     u = d * np.array([np.cos(tracker.h), np.sin(tracker.h)])
     side = np.array([-np.sin(tracker.h), np.cos(tracker.h)])

@@ -42,12 +42,13 @@ def measure(frame, detector, K, side_m):
                                       flags=cv2.SOLVEPNP_IPPE_SQUARE)
         if not ok:
             continue
-        x_right, _, z_fwd = tvec.ravel()       # OpenCV camera frame: x right, y down, z forward
+        x_right, y_down, z_fwd = tvec.ravel()  # OpenCV camera frame: x right, y down, z forward
         forward, left = float(z_fwd), float(-x_right)
         out.append({
             "id": int(i),
             "forward": forward,
             "left": left,
+            "down": float(y_down),             # below the camera's centre line (car_frame.py uses it)
             "range": float(np.hypot(forward, left)),
             "bearing_deg": float(np.degrees(np.arctan2(left, forward))),
             "corners": c.reshape(4, 2),

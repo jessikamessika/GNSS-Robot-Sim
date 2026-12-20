@@ -1,0 +1,9 @@
+{
+  "_note": "Printed mat v3, metres from the bottom-left corner, x right (driving direction), y up. Marker positions are DESIGN values: tape-measure after printing and replace them.",
+  "size": [1.524, 0.457],
+  "markers": {"0": [0.55, 0.39], "1": [0.80, 0.39], "2": [1.05, 0.39]},
+  "start": [0.32, 0.24],
+  "start_heading_deg": 0.0,
+  "red_line_x": 1.355,
+  "turn_zone_x": [1.00, 1.35]
+}

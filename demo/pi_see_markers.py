@@ -4,6 +4,7 @@ Usage (from the repo root):
   python3 demo/pi_see_markers.py                 print ID, range, bearing for every marker seen
   python3 demo/pi_see_markers.py --calibrate 0.50   marker exactly 0.50 m ahead: prints F_PX for this camera
   python3 demo/pi_see_markers.py --save          also writes demo/last_frame.jpg (copy it to the Mac to look)
+  python3 demo/pi_see_markers.py --spacing       distance between each pair of markers seen (check bar)
 Ctrl+C to quit.
 """
 import argparse
@@ -35,11 +36,29 @@ def side_px(corners):
     return float(np.mean(np.linalg.norm(c - np.roll(c, 1, axis=0), axis=1)))
 
 
+def spacing_line(seen):
+    """Check bar: 3D distance between every pair of markers the camera sees.
+    Compare with the tape-measured spacing on the mat. It doesn't depend on where the car
+    is or how the camera is tilted, so it checks F_PX and SIDE_M on their own."""
+    if len(seen) < 2:
+        return "need 2 markers in view"
+    parts = []
+    for i, a in enumerate(seen):
+        for b in seen[i + 1:]:
+            d = np.linalg.norm([a["forward"] - b["forward"], a["left"] - b["left"],
+                                a["down"] - b["down"]])
+            ids = sorted([a["id"], b["id"]])
+            parts.append(f"{ids[0]}-{ids[1]}: {d:.3f} m")
+    return "   ".join(parts)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--calibrate", type=float, metavar="DIST_M",
                     help="known distance (m) from camera to a marker facing it square-on")
     ap.add_argument("--save", action="store_true", help="save demo/last_frame.jpg each second")
+    ap.add_argument("--spacing", action="store_true",
+                    help="print the measured distance between every pair of markers in view")
     args = ap.parse_args()
 
     cam = open_camera()
@@ -58,6 +77,8 @@ def main():
                     print(f"F_PX = {np.median(f_samples[-30:]):.0f}   ({len(f_samples)} samples)")
                 else:
                     print("no marker")
+            elif args.spacing:
+                print(spacing_line(seen))
             else:
                 print("   ".join(f'ID {m["id"]}: {m["range"]:.2f} m, {m["bearing_deg"]:+.0f} deg'
                                  for m in seen) or "no marker")

@@ -56,7 +56,7 @@ def fix_noise(obs, heading, f_px, side_m, sigma_px=0.5, sigma_angle_deg=2.0):
     return Rot @ D @ Rot.T
 
 
-def fuse_markers(kf, observations, marker_map, heading, f_px, side_m):
+def fuse_markers(kf, observations, marker_map, heading, f_px, side_m, sigma_angle_deg=2.0):
     """Feed every recognised marker in one camera frame into the KalmanFilter.
 
     kf:           KalmanFilter, state [x, y] on the map
@@ -71,7 +71,7 @@ def fuse_markers(kf, observations, marker_map, heading, f_px, side_m):
         if marker_id not in marker_map:
             continue
         z = landmark_fix(obs, marker_map[marker_id], heading)
-        R = fix_noise(obs, heading, f_px, side_m)
+        R = fix_noise(obs, heading, f_px, side_m, sigma_angle_deg=sigma_angle_deg)
         kf.update(z, np.eye(2), R)
         used_ids.append(marker_id)
     return used_ids

@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 
 # Camera mount, as set with px.set_cam_pan_angle / set_cam_tilt_angle.
-# On Jess's car: pan NEGATIVE = left, tilt NEGATIVE = down (checked Dec 19). Mat pose = pan -15, tilt -20.
-PAN_SETTING = -15
+# On Jess's car: pan NEGATIVE = left, tilt NEGATIVE = down (checked Dec 19). Mat pose = pan -25, tilt -20 (pan -25 so ID 0 fits, Dec 19).
+PAN_SETTING = -25
 TILT_SETTING = -20
 PAN_LEFT_DEG = -PAN_SETTING      # how far the camera looks LEFT of the car's nose (CCW +)
 TILT_DOWN_DEG = -TILT_SETTING    # how far it looks DOWN from level (+20)

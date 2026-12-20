@@ -14,11 +14,11 @@ from pathlib import Path
 import numpy as np
 
 # Camera mount, as set with px.set_cam_pan_angle / set_cam_tilt_angle.
-# On Jess's car (Dec 14): pan NEGATIVE = left, tilt POSITIVE = down. Mat pose = pan -15, tilt +20.
+# On Jess's car: pan NEGATIVE = left, tilt NEGATIVE = down (checked Dec 19). Mat pose = pan -15, tilt -20.
 PAN_SETTING = -15
-TILT_SETTING = 20
+TILT_SETTING = -20
 PAN_LEFT_DEG = -PAN_SETTING      # how far the camera looks LEFT of the car's nose (CCW +)
-TILT_DOWN_DEG = TILT_SETTING     # how far it looks DOWN from level
+TILT_DOWN_DEG = -TILT_SETTING    # how far it looks DOWN from level (+20)
 # [Unverified] the servo setting is taken as the true angle. If fixes come out rotated or
 # too long/short, check the real angles with a protractor.
 

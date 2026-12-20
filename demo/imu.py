@@ -1,9 +1,7 @@
-"""Read yaw rate (gyro z) from the IMU on the Robot HAT's I2C port. Works with either chip:
+"""Read yaw rate (gyro z) from the MPU-6050 (address 0x68) on the Robot HAT's I2C port.
+Raw registers over smbus2, no extra library.
 
-  MPU-6050 (address 0x68): raw registers over smbus2, no extra library.
-  BNO085   (address 0x4A): Adafruit's adafruit-circuitpython-bno08x library.
-
-Both give rad/s, counter-clockwise positive when seen from above (same as landmarks.py),
+Gives rad/s, counter-clockwise positive when seen from above (same as landmarks.py),
 after YAW_SIGN. Check the sign once with:  python3 demo/imu.py --check
 
 Usage on the Pi (repo root):
@@ -39,38 +37,12 @@ class MPU6050:
         return YAW_SIGN * np.radians(raw / self.LSB_PER_DPS)
 
 
-class BNO085:
-    ADDR = 0x4A
-
-    def __init__(self):
-        import board
-        import busio
-        from adafruit_bno08x import BNO_REPORT_GYROSCOPE
-        from adafruit_bno08x.i2c import BNO08X_I2C
-        i2c = busio.I2C(board.SCL, board.SDA, frequency=400000)
-        self.bno = BNO08X_I2C(i2c)
-        self.bno.enable_feature(BNO_REPORT_GYROSCOPE)   # calibrated gyro, rad/s
-
-    def yaw_rate(self):
-        return YAW_SIGN * float(self.bno.gyro[2])
-
-
 def open_imu():
-    """Find whichever chip is on the bus."""
-    from smbus2 import SMBus
-    with SMBus(I2C_BUS) as bus:
-        found = []
-        for addr in (MPU6050.ADDR, BNO085.ADDR):
-            try:
-                bus.read_byte(addr)
-                found.append(addr)
-            except OSError:
-                pass
-    if MPU6050.ADDR in found:
+    """Open the MPU-6050, with a clear message if it isn't on the bus."""
+    try:
         return MPU6050()
-    if BNO085.ADDR in found:
-        return BNO085()
-    raise RuntimeError("No IMU at 0x68 or 0x4A. Run: i2cdetect -y 1")
+    except OSError:
+        raise RuntimeError("No MPU-6050 at 0x68. Run: i2cdetect -y 1")
 
 
 def collect(imu, seconds, hz=100):

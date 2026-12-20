@@ -24,7 +24,9 @@ class HeadingTracker:
     q:    how fast the variance grows with time, radians^2 per second
     """
 
-    def __init__(self, heading0=0.0, sigma0_deg=1.0, q_deg2_per_s=0.1):
+    def __init__(self, heading0=0.0, sigma0_deg=1.0, q_deg2_per_s=0.01):
+        # q = 0.01 deg^2/s: Dec 19 still test (bias +0.926 deg/s, noise 0.145 deg/s, drift -0.07 deg in 57 s)
+        # measured ~0.0001; rounded up 100x for vibration, temperature and turn-scale error [My read].
         self.h = float(heading0)
         self.var = np.radians(sigma0_deg) ** 2
         self.q = np.radians(1.0) ** 2 * q_deg2_per_s   # deg^2/s -> rad^2/s
@@ -39,7 +41,8 @@ class HeadingTracker:
         # YOUR CODE (2 lines):
         #   heading moves by (rate - bias) * dt, then wrap it with wrap_angle
         #   variance grows by q * dt (time, not steps, like predict_still)
-        raise NotImplementedError
+        self.h = wrap_angle(self.h + (rate - self.bias) * dt)
+        self.var += self.q * dt
 
     def update(self, z, r_var):
         """Absolute heading measurement z (radians), variance r_var (radians^2)."""
@@ -47,7 +50,11 @@ class HeadingTracker:
         #   H = 1, so S = var + r_var and K = var / S.
         #   The innovation y = z - h MUST go through wrap_angle (179 vs -179 deg is 2 deg, not 358).
         #   Wrap h again after adding K * y.
-        raise NotImplementedError
+        y = wrap_angle(z - self.h)
+        S = self.var + r_var
+        K = self.var / S
+        self.h = wrap_angle(self.h + K * y)
+        self.var = (1 - K) * self.var
 
     @property
     def sigma_deg(self):
@@ -65,7 +72,10 @@ def heading_from_two_markers(obs_a, obs_b, xy_a, xy_b):
     # YOUR CODE (3 lines): direction of a->b on the map (np.arctan2(dy, dx)),
     # direction of a->b seen from the robot (np.arctan2(d_left, d_forward)),
     # heading = map direction - robot direction, wrapped.
-    raise NotImplementedError
+    map_direction = np.arctan2(xy_b[1] - xy_a[1], xy_b[0] - xy_a[0])
+    robot_direction = np.arctan2(obs_b["left"] - obs_a["left"], obs_b["forward"] - obs_a["forward"])
+    heading = wrap_angle(map_direction - robot_direction)
+    return heading
 
 
 def predict_drive(kf, speed, tracker, dt, q):
@@ -83,4 +93,8 @@ def predict_drive(kf, speed, tracker, dt, q):
     #   side = unit vector 90 deg LEFT of travel = [-sin h, cos h]
     #   Q = q**2 * dt * I  +  (d**2 * tracker.var) * np.outer(side, side)
     #   kf.predict(np.eye(2), u, Q)
-    raise NotImplementedError
+    d = speed * dt
+    u = d * np.array([np.cos(tracker.h), np.sin(tracker.h)])
+    side = np.array([-np.sin(tracker.h), np.cos(tracker.h)])
+    Q = q**2 * dt * np.eye(2) + (d**2 * tracker.var) * np.outer(side, side)
+    kf.predict(np.eye(2), u, Q)

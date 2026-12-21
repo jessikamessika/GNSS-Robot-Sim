@@ -21,7 +21,7 @@ import statistics as st
 import sys
 from pathlib import Path
 
-CAR_LEN_M = None      # camera lens to rear-centre point, measured once with the tape. Fill it in (e.g. 0.21)
+CAR_LEN_M = 0.186      # camera lens to rear-centre point, measured once with the tape. Fill it in (e.g. 0.21)
 START_X = 0.336       # mat.json start (camera)
 RED_X = 1.355         # mat.json red_line_x (front edge of the red box)
 

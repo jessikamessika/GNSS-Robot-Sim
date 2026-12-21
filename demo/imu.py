@@ -74,17 +74,31 @@ class HeadingThread(threading.Thread):
         self.imu, self.tracker, self.period = imu, tracker, 1.0 / hz
         self.lock = threading.Lock()
         self.reads, self.t_start, self.running = 0, None, True
+        self.last_ok = time.time()     # time of the last good gyro reading (for the watchdog)
+        self.error = None              # set if the gyro stops answering (e.g. a loose jumper)
 
     def run(self):
         t_prev = self.t_start = time.time()
         while self.running:
-            rate = self.imu.yaw_rate()
+            try:
+                rate = self.imu.yaw_rate()
+            except OSError as e:
+                # I2C error: wire loose or chip unpowered. Before Dec 20 this killed the thread
+                # silently and the heading froze. Now: remember it, keep retrying, and let
+                # age() tell the drive loop the heading is stale.
+                self.error = f"gyro read failed: {e}"
+                time.sleep(self.period)
+                continue
             now = time.time()
             with self.lock:
                 self.tracker.predict(rate, now - t_prev)
-            t_prev = now
+            t_prev = self.last_ok = now
             self.reads += 1
             time.sleep(max(0.0, self.period - (time.time() - now)))
+
+    def age(self):
+        """Seconds since the last good gyro reading. Normal: ~0.01. Large = heading is stale."""
+        return time.time() - self.last_ok
 
     def snapshot(self):
         """(heading rad, variance rad^2), consistent with each other."""

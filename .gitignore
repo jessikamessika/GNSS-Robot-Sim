@@ -31,3 +31,6 @@ ros2_ws/skeletons/
 
 # Draft spec, kept local until filled in
 /SPEC.md
+
+# Claude
+.claude-tmp/

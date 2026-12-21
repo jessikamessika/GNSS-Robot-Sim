@@ -5,8 +5,13 @@
   python3 demo/pi_drive.py --mode stop      no turn: stop before the red line
   python3 demo/pi_drive.py --no-imu         heading from the steering angle only (Section 8 comparison)
   python3 demo/pi_drive.py --no-stream      skip Foxglove
+  python3 demo/pi_drive.py --skip-doctor    skip the quick preflight (doctor.py --quick)
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
+
+Safe stops added Dec 20 (deployment work): a watchdog thread cuts the motors if the loop
+stops coming round (camera hung), the loop stops if the gyro goes stale (loose IMU wire),
+and each CSV row logs loop_ms, imu_age_ms and cpu_c so a stop can be explained afterwards.
 
 What happens each camera frame (the gyro runs on its own at ~100 Hz in a background thread):
   1. position predict: calibrated speed + IMU heading          (heading.predict_drive)
@@ -17,6 +22,7 @@ What happens each camera frame (the gyro runs on its own at ~100 Hz in a backgro
 import argparse
 import csv
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,6 +59,9 @@ K_SIGMA = 3.0            # safety buffer = K_SIGMA x long-axis sigma
 BACKSIGHT_DEG = 3.0      # two-marker heading noise, 1 sigma [My read: start here, tune]
 MODEL_Q_DEG2_S = 4.0     # steering-model heading doubt growth (--no-imu) [My read]
 CAL_S = 3.0              # gyro bias calibration, car still in the start box
+LOOP_TIMEOUT_S = 0.5     # watchdog: no loop pass for this long = motors off (normal pass ~0.05 s, worst seen 0.084)
+IMU_STALE_S = 0.25       # gyro silent this long = heading can't be trusted = stop (normal ~0.01 s)
+SLOW_LOOP_MS = 200       # count loop passes slower than this (each one = 5 cm driven blind at 0.26 m/s)
 # --------------------------------------------------------------------------------------------
 
 
@@ -77,6 +86,44 @@ class ModelHeading:
 
     def stop(self):
         pass
+
+
+class Watchdog(threading.Thread):
+    """Cuts the motors if the drive loop stops calling kick() for LOOP_TIMEOUT_S.
+
+    Why a separate thread: if cam.capture_array() hangs (camera cable, driver), the loop is
+    stuck inside it and can't stop the car itself. This thread still runs and can.
+    """
+
+    def __init__(self, px, timeout=LOOP_TIMEOUT_S):
+        super().__init__(daemon=True)
+        self.px, self.timeout = px, timeout
+        self.last = time.time()
+        self.tripped = ""          # reason, once it has fired
+        self.armed = True
+
+    def kick(self):
+        self.last = time.time()
+
+    def run(self):
+        while self.armed and not self.tripped:
+            late = time.time() - self.last
+            if late > self.timeout:
+                self.px.stop()
+                self.tripped = f"watchdog: no loop pass for {late:.2f} s (camera hung?)"
+                print(f"\n{self.tripped}. Motors OFF. Ctrl+C if the script doesn't exit.", flush=True)
+            time.sleep(0.02)
+
+    def disarm(self):
+        self.armed = False
+
+
+def cpu_temp_c():
+    """CPU temperature, degrees C, from the kernel (cheap enough for every loop pass)."""
+    try:
+        return int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except (OSError, ValueError):
+        return None
 
 
 def make_heading(use_imu, h0):
@@ -157,20 +204,32 @@ def run(px, args):
     log_path = runs / time.strftime("run-%Y%m%d-%H%M%S.csv")
     log = csv.writer(open(log_path, "w", newline=""))
     log.writerow(["t", "phase", "x", "y", "buffer_m", "heading_deg", "heading_sigma_deg",
-                  "n_seen", "used", "backsight", "ultrasonic_cm"])
+                  "n_seen", "used", "backsight", "ultrasonic_cm", "loop_ms", "imu_age_ms", "cpu_c"])
 
     phase, reason, h_turn0, t_turn0, frames = "straight", "", None, None, 0
     lane_y = mat["start"][1]                    # drive along the start line's y
+    sonar_ok = sonar_n = slow = 0
+    loop_ms_max = 0.0
+    wd = Watchdog(px)
     t0 = t_prev = time.time()
     px.set_dir_servo_angle(0)
     px.forward(POWER)
+    wd.start()
     try:
         while phase != "stopped":
             frame = cam.capture_array()
+            wd.kick()
+            if wd.tripped:                       # motors already off; don't predict motion we didn't make
+                reason = wd.tripped
+                break
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             now = time.time()
             dt, t_prev = now - t_prev, now
             frames += 1
+            loop_ms = dt * 1000
+            loop_ms_max = max(loop_ms_max, loop_ms) if frames > 1 else 0.0   # 1st pass includes start-up
+            slow += frames > 1 and loop_ms > SLOW_LOOP_MS
+            imu_age = head.age() if hasattr(head, "age") else 0.0
 
             # 1. position predict from speed + heading
             if isinstance(head, ModelHeading):
@@ -196,7 +255,13 @@ def run(px, args):
             x_est, y_est = kf.x
             on_mat = -0.05 < x_est < mat["size"][0] + 0.05 and -0.05 < y_est < mat["size"][1] + 0.05
             dist = px.get_distance()
-            if 0 < dist < ULTRASONIC_STOP_CM:
+            sonar_n += 1
+            sonar_ok += dist > 0                     # -1/-2 = no echo, not a distance
+            if wd.tripped:
+                phase, reason = "stopped", wd.tripped
+            elif imu_age > IMU_STALE_S:
+                phase, reason = "stopped", f"imu stale: no gyro reading for {imu_age*1000:.0f} ms ({head.error or 'no error text'})"
+            elif 0 < dist < ULTRASONIC_STOP_CM:
                 phase, reason = "stopped", f"ultrasonic {dist:.0f} cm"
             elif not on_mat:
                 phase, reason = "stopped", "estimate left the mat"
@@ -226,7 +291,7 @@ def run(px, args):
             row = [round(now - t0, 3), phase, round(kf.x[0], 4), round(kf.x[1], 4), round(buffer, 4),
                    round(float(np.degrees(h)), 2), round(float(np.degrees(np.sqrt(var))), 2),
                    len(seen), " ".join(map(str, used)), "" if z is None else round(float(np.degrees(z)), 2),
-                   round(dist, 1)]
+                   round(dist, 1), round(loop_ms, 1), round(imu_age * 1000, 1), cpu_temp_c()]
             log.writerow(row)
             print(f"\r{phase:8s} x {kf.x[0]:.2f} y {kf.x[1]:.2f}  buffer {buffer*100:4.1f} cm  "
                   f"heading {np.degrees(h):+6.1f}±{np.degrees(np.sqrt(var)):.1f}  markers {used}   ",
@@ -237,6 +302,7 @@ def run(px, args):
                                  "heading_sigma_deg": float(np.degrees(np.sqrt(var))),
                                  "used": used, "n_seen": len(seen)})
     finally:
+        wd.disarm()
         px.stop()
         px.set_dir_servo_angle(0)
         cam.stop()
@@ -245,6 +311,8 @@ def run(px, args):
         print(f"\nSTOP: {reason or 'Ctrl+C'}")
         print(f"estimate x {kf.x[0]:.3f} y {kf.x[1]:.3f} m   camera {frames / secs:.1f} Hz   "
               f"gyro {head.hz:.0f} Hz   log {log_path.name}")
+        print(f"health: slowest loop {loop_ms_max:.0f} ms, {slow} passes over {SLOW_LOOP_MS} ms, "
+              f"ultrasonic echoes {sonar_ok}/{sonar_n}, CPU {cpu_temp_c()} C")
         if fox:
             try:
                 input("Foxglove still connected: look at the plots, then press Enter to close the stream...")
@@ -258,7 +326,14 @@ def main():
     ap.add_argument("--mode", choices=["turn", "stop"], default="turn")
     ap.add_argument("--no-imu", action="store_true")
     ap.add_argument("--no-stream", action="store_true")
+    ap.add_argument("--skip-doctor", action="store_true")
     args = ap.parse_args()
+
+    if not args.skip_doctor:
+        # Before Picarx(): that's where the sudo prompt that freezes SSH would appear.
+        from doctor import run_checks
+        if not run_checks(quick=True, use_imu=not args.no_imu):
+            sys.exit("Preflight FAILED: fix the lines above (or --skip-doctor if you know why).")
 
     from picarx import Picarx
     px = Picarx()

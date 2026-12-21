@@ -30,6 +30,9 @@ RUNS = Path(__file__).parent / "runs"
 IMU_BIAS_DPS = 0.904       # imu.py --still, DLPF on
 IMU_NOISE_DPS = 0.070
 FOX_PORT = 8765
+# WHO_AM_I: 0x68 on a genuine MPU-6050. Jess's GY-521 answers 0x74 (a clone; Dec 21 2026),
+# and its gyro passed imu.py --check (+89.4 deg left turn) and the still test, so it counts as normal.
+IMU_IDS_OK = (0x68, 0x74)
 
 
 def check(name, status, msg, fix=""):
@@ -264,8 +267,9 @@ def probe_i2c(use_imu):
     if use_imu:
         try:
             who = bus.read_byte_data(0x68, 0x75)          # WHO_AM_I, 0x68 on a real MPU-6050
-            out.append(check("imu wiring", PASS if who == 0x68 else WARN, f"MPU-6050 at 0x68 (WHO_AM_I 0x{who:02x})",
-                             "" if who == 0x68 else "Odd WHO_AM_I: clone chip? Run imu.py --check to be sure it turns the right way."))
+            ok = who in IMU_IDS_OK
+            out.append(check("imu wiring", PASS if ok else WARN, f"gyro at 0x68 (WHO_AM_I 0x{who:02x})",
+                             "" if ok else "New chip ID: different IMU board? Run imu.py --check (turn direction) and --still 60 before driving."))
         except OSError:
             out.append(check("imu wiring", FAIL, "no device at 0x68",
                              "Check the 4 jumpers (VCC, GND, SDA, SCL) on the HAT's I2C header, then: i2cdetect -y 1"))

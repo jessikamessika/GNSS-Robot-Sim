@@ -1,1 +1,7 @@
 run,mode,act,cam_x_cm,cam_y_cm,rear_y_cm
+run-20261220-221920.csv,imu,normal,129.0,27.3,27.1
+run-20261220-222920.csv,no-imu,normal,129.7,38.1,33.5
+run-20261220-224005.csv,imu,normal,129.5,26.6,26.0
+run-20261220-224403.csv,no-imu,normal,130.3,45.8,38.8
+run-20261220-224851.csv,imu,normal,124.8,24.4,24.1
+run-20261220-225357.csv,no-imu,normal,130.1,39.8,34.2

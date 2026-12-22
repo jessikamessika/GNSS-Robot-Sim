@@ -68,3 +68,11 @@ def test_summarize_fails_only_on_fail():
 
 def test_cal_volts_reads_pi_drive_setting():
     assert d.cal_volts() is None          # pi_drive.py has CAL_VOLTS = None today
+
+
+def test_sudo_ok_without_a_terminal(monkeypatch):
+    """Phone remote: no terminal, so a sudo prompt can't freeze anything. Not a FAIL."""
+    import io
+    monkeypatch.setattr(d.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())
+    monkeypatch.setattr(d.sys, "stdin", io.StringIO(""))
+    assert d.probe_sudo()["status"] == d.PASS

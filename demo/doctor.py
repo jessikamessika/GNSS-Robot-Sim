@@ -167,6 +167,11 @@ def sh(cmd):
 def probe_sudo():
     if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
         return check("sudo cached", PASS, "sudo won't prompt")
+    if not sys.stdin.isatty():
+        # Phone remote (remote.py) or any run without a terminal: sudo fails at once instead of
+        # prompting, so nothing can freeze. Picarx() only uses sudo to re-chmod/chown its config
+        # file (robot_hat fileDB), which already has the right mode from earlier runs.
+        return check("sudo cached", PASS, "no terminal (phone remote): sudo can't prompt or freeze")
     return check("sudo cached", FAIL, "sudo would ask for a password inside Picarx()",
                  "Run `sudo -v` first (the prompt freezes SSH: if frozen, press Enter then ~.)")
 

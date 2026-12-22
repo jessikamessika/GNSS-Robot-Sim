@@ -1,0 +1,337 @@
+"""Phone remote for the PiCar-X: big buttons in your phone's browser, no Mac needed.
+
+The Pi serves one web page. Each button runs one of the usual demo scripts on the Pi (the same
+commands you type over SSH), and the page shows that script's output live. Big red STOP is
+Ctrl+C for whatever is running.
+
+Run it (normally the picar-remote service does this at boot, see install_remote.sh):
+  python3 demo/remote.py              serve on port 8080
+  python3 demo/remote.py --port 9000  another port
+
+Open on the phone:
+  car's own Wi-Fi (picar-demo):  http://10.42.0.1:8080
+  phone hotspot:                 http://picarx.local:8080   (or http://<Pi IP>:8080)
+
+Only one script runs at a time (they share the camera and motors). Python standard library only.
+"""
+import argparse
+import json
+import os
+import pwd
+import re
+import runpy
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DEMO = Path(__file__).resolve().parent
+REPO = DEMO.parent
+PORT = 8080
+MAX_LINES = 300          # lines of output the page keeps
+CLOCK_FIX_S = 120        # Pi clock this far from the phone's = set it from the phone (AP has no internet time)
+SIGINT_WAIT_S = 3.0      # STOP: wait this long after Ctrl+C before force-killing
+
+# Small jobs that aren't scripts in demo/. Run inside the child shim below.
+SNIPPETS = {
+    "servos_straight": "from picarx import Picarx; px = Picarx(); px.stop(); px.set_cam_pan_angle(0); "
+                       "px.set_cam_tilt_angle(0); px.set_dir_servo_angle(0); print('servos straight, motors off')",
+    "motors_off": "from picarx import Picarx; px = Picarx(); px.stop(); px.set_dir_servo_angle(0); print('motors off')",
+    "battery": "from robot_hat import ADC; print(round(ADC('A4').read_voltage() * 3, 2), 'V  "
+               "(both HAT LEDs on = above 7.6 V, below 7.15 V = charge it)')",
+}
+
+# key: (button label, command). "py" commands run through the child shim; "sh" commands run as-is.
+ACTIONS = {
+    "doctor":      ("Preflight check", ("py", ["demo/doctor.py"])),
+    "drive":       ("Drive: turn onto Larkin", ("py", ["demo/pi_drive.py", "--no-stream"])),
+    "drive_stop":  ("Drive: stop before the red line", ("py", ["demo/pi_drive.py", "--mode", "stop", "--no-stream"])),
+    "markers":     ("See markers (mat pose)", ("py", ["demo/pi_see_markers.py", "--pose"])),
+    "drive_noimu": ("Drive without gyro", ("py", ["demo/pi_drive.py", "--no-imu", "--no-stream"])),
+    "drive_fox":   ("Drive + Foxglove (waits for Enter)", ("py", ["demo/pi_drive.py"])),
+    "stream":      ("Stream markers to Foxglove", ("py", ["demo/pi_stream_markers.py"])),
+    "battery":     ("Battery voltage", ("py", ["battery"])),
+    "straight":    ("Servos straight", ("py", ["servos_straight"])),
+    "doctor_quick": ("Quick preflight", ("py", ["demo/doctor.py", "--quick"])),
+    "git_pull":    ("git pull (hotspot only)", ("sh", ["git", "pull"])),
+    "reboot":      ("Reboot Pi", ("sh", ["sudo", "-n", "/usr/sbin/reboot"])),
+    "poweroff":    ("Shut down Pi", ("sh", ["sudo", "-n", "/usr/sbin/poweroff"])),
+}
+MAIN = ["doctor", "drive", "drive_stop"]
+MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
+        "git_pull", "reboot", "poweroff"]
+CONFIRM = {"git_pull", "reboot", "poweroff"}
+
+
+def child_command(kind, argv):
+    if kind == "sh":
+        return list(argv)
+    return [sys.executable, "-u", str(Path(__file__).resolve()), "--child", *argv]
+
+
+def run_child(argv):
+    """Runs inside the child process: patch what breaks without a login terminal, then run the script."""
+    try:
+        os.getlogin()
+    except OSError:
+        # Picarx() calls os.getlogin(), which fails under systemd (no login terminal). Same answer, safely.
+        os.getlogin = lambda: pwd.getpwuid(os.getuid()).pw_name
+    os.chdir(REPO)
+    sys.path.insert(0, str(DEMO))
+    if argv[0] in SNIPPETS:
+        exec(SNIPPETS[argv[0]], {"__name__": "__main__"})
+        return
+    sys.argv = list(argv)
+    runpy.run_path(str(REPO / argv[0]), run_name="__main__")
+
+
+class Job:
+    """The one script running now (or the last one), with its output."""
+
+    def __init__(self, command_for=child_command):
+        self.command_for = command_for
+        self.lock = threading.Lock()
+        self.proc = None
+        self.key = None
+        self.lines = deque(maxlen=MAX_LINES)
+        self.cur = ""               # line being printed now (pi_drive rewrites it with \r)
+        self.overwrite = False
+        self.exit = None
+        self.started = None
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, key):
+        with self.lock:
+            if self.running():
+                return False, f"{ACTIONS[self.key][0]} is still running: press STOP first"
+            label, (kind, argv) = ACTIONS[key]
+            self.lines.clear()
+            self.cur, self.overwrite, self.exit = "", False, None
+            self.key, self.started = key, time.time()
+            self.lines.append(f"$ {' '.join(argv)}")
+            env = dict(os.environ, PYTHONUNBUFFERED="1", PICAR_REMOTE="1")
+            self.proc = subprocess.Popen(
+                self.command_for(kind, argv), cwd=REPO, env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                start_new_session=True)      # own process group (STOP hits the whole job), no terminal
+            threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+            return True, f"started: {label}"
+
+    def _read(self, proc):
+        while True:
+            chunk = proc.stdout.read1(4096) if hasattr(proc.stdout, "read1") else proc.stdout.read(1)
+            if not chunk:
+                break
+            self._feed(chunk.decode("utf-8", "replace"))
+        code = proc.wait()
+        with self.lock:
+            if self.cur:
+                self.lines.append(self.cur)
+                self.cur = ""
+            self.exit = code
+            self.lines.append(f"-- finished (exit {code}) --")
+
+    def _feed(self, text):
+        with self.lock:
+            for piece in re.split(r"(\r\n|\n|\r)", text):
+                if piece in ("\n", "\r\n"):
+                    self.lines.append(self.cur)
+                    self.cur, self.overwrite = "", False
+                elif piece == "\r":
+                    self.overwrite = True          # next text replaces this line (progress line)
+                elif piece:
+                    self.cur = piece if self.overwrite else self.cur + piece
+                    self.overwrite = False
+
+    def send(self, text):
+        """Type a line into the running script (e.g. Enter for 'press Enter', or a distance)."""
+        with self.lock:
+            if not self.running():
+                return False, "nothing is running"
+            try:
+                self.proc.stdin.write((text + "\n").encode())
+                self.proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                return False, "the script isn't reading input"
+            self.lines.append(f"> {text}" if text else "> (Enter)")
+            return True, "sent"
+
+    def stop(self, motors_off=None):
+        """Ctrl+C the job (its own finally: px.stop() runs). Force-kill if it ignores it, then motors off."""
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            if motors_off:
+                motors_off()
+            return "nothing was running: sent motors off" if motors_off else "nothing was running"
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+        except ProcessLookupError:
+            return "already finished"
+        try:
+            proc.wait(SIGINT_WAIT_S)
+            return "stopped (Ctrl+C)"
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        # Killed hard = its finally never ran. The Robot HAT keeps the last motor power, so turn it off.
+        if motors_off:
+            motors_off()
+        return "force-killed, then motors off"
+
+    def state(self):
+        with self.lock:
+            lines = list(self.lines) + ([self.cur] if self.cur else [])
+            return {"running": self.running(), "key": self.key,
+                    "label": ACTIONS[self.key][0] if self.key else None,
+                    "exit": self.exit, "lines": lines, "pi_time": time.time()}
+
+
+def motors_off():
+    subprocess.run(child_command("py", ["motors_off"]), cwd=REPO, stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=20, start_new_session=True)
+
+
+def set_clock(phone_epoch_s, now=None, runner=subprocess.run):
+    """Set the Pi clock from the phone's if they differ by more than CLOCK_FIX_S. Returns a message."""
+    now = time.time() if now is None else now
+    off = phone_epoch_s - now
+    if abs(off) <= CLOCK_FIX_S:
+        return f"clock ok ({off:+.0f} s from phone)"
+    r = runner(["sudo", "-n", "/usr/local/sbin/picar-setclock", str(int(phone_epoch_s))],
+               capture_output=True, text=True)
+    if r.returncode == 0:
+        return f"clock was {off:+.0f} s off: set from phone"
+    return f"clock is {off:+.0f} s off and couldn't be set (run install_remote.sh): {r.stderr.strip()[:120]}"
+
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>PiCar-X</title><style>
+body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee;padding:12px 12px 110px}
+h1{font-size:18px;margin:4px 0 10px}#st{font-size:14px;color:#aaa;margin-bottom:10px;min-height:1.2em}
+button{width:100%;font-size:18px;padding:16px;margin:5px 0;border:0;border-radius:12px;background:#2b5;color:#fff}
+button.more{background:#345;font-size:16px;padding:13px}button.warn{background:#863}
+button:disabled{opacity:.45}#stop{position:fixed;left:12px;right:12px;bottom:12px;width:auto;
+background:#d22;font-size:26px;font-weight:700;padding:22px}
+pre{background:#000;color:#9f9;font-size:12px;padding:8px;border-radius:8px;height:38vh;overflow:auto;white-space:pre-wrap}
+.row{display:flex;gap:6px}.row input{flex:1;font-size:17px;padding:10px;border-radius:10px;border:0}
+.row button{width:auto;padding:10px 16px;font-size:16px;background:#456}
+details summary{font-size:16px;padding:10px 0;color:#bbb}</style></head><body>
+<h1>PiCar-X remote</h1><div id="st">connecting...</div>
+%MAIN%
+<pre id="log"></pre>
+<div class="row"><input id="txt" placeholder="type into the script (optional)">
+<button onclick="send()">Enter</button></div>
+<details><summary>More</summary>%MORE%</details>
+<button id="stop" onclick="stopJob()">STOP</button>
+<script>
+const CONFIRM=%CONFIRM%;let busy=false,lastLen=-1;
+async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
+async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k});note(r.msg)}
+async function stopJob(){note('stopping...');const r=await post('/api/stop');note(r.msg)}
+async function send(){const t=document.getElementById('txt');const r=await post('/api/input',{text:t.value});t.value='';note(r.msg)}
+let noteT=0;function note(m){document.getElementById('st').textContent=m;noteT=Date.now()}
+async function poll(){try{const s=await (await fetch('/api/state')).json();const log=document.getElementById('log');
+const atEnd=log.scrollTop+log.clientHeight>=log.scrollHeight-30;const txt=s.lines.join('\\n');
+if(txt.length!==lastLen||log.textContent!==txt){log.textContent=txt;lastLen=txt.length;if(atEnd)log.scrollTop=log.scrollHeight}
+busy=s.running;document.querySelectorAll('button.job').forEach(b=>b.disabled=busy);
+if(Date.now()-noteT>4000)document.getElementById('st').textContent=s.running?('running: '+s.label):(s.label?('idle (last: '+s.label+', exit '+s.exit+')'):'idle')
+}catch(e){document.getElementById('st').textContent='no connection to the car'}setTimeout(poll,700)}
+post('/api/clock',{epoch_s:Date.now()/1000}).then(r=>note(r.msg)).catch(()=>{});poll();
+</script></body></html>"""
+
+
+def render_page():
+    def buttons(keys, cls):
+        return "\n".join(
+            f'<button class="job {cls}" onclick="run(\'{k}\',\'{ACTIONS[k][0]}\')">{ACTIONS[k][0]}</button>'
+            for k in keys)
+    more = buttons([k for k in MORE if k not in CONFIRM], "more") + buttons([k for k in MORE if k in CONFIRM], "warn")
+    return (PAGE.replace("%MAIN%", buttons(MAIN, "")).replace("%MORE%", more)
+            .replace("%CONFIRM%", json.dumps(sorted(CONFIRM))))
+
+
+def make_handler(job, motors_off_fn=motors_off, clock_fn=set_clock):
+    page = render_page().encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                self._send(200, page, "text/html; charset=utf-8")
+            elif self.path.startswith("/api/state"):
+                self._send(200, job.state())
+            else:
+                self._send(404, {"msg": "not found"})
+
+        def do_POST(self):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except (ValueError, json.JSONDecodeError):
+                return self._send(400, {"msg": "bad request"})
+            if self.path == "/api/run":
+                key = body.get("key")
+                if key not in ACTIONS:
+                    return self._send(400, {"msg": f"unknown action {key!r}"})
+                ok, msg = job.start(key)
+                return self._send(200 if ok else 409, {"msg": msg})
+            if self.path == "/api/stop":
+                return self._send(200, {"msg": job.stop(motors_off_fn)})
+            if self.path == "/api/input":
+                ok, msg = job.send(str(body.get("text", ""))[:200])
+                return self._send(200 if ok else 409, {"msg": msg})
+            if self.path == "/api/clock":
+                try:
+                    return self._send(200, {"msg": clock_fn(float(body["epoch_s"]))})
+                except (KeyError, TypeError, ValueError):
+                    return self._send(400, {"msg": "need epoch_s"})
+            self._send(404, {"msg": "not found"})
+
+    return Handler
+
+
+def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--child":
+        return run_child(sys.argv[2:])
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=PORT)
+    args = ap.parse_args()
+    job = Job()
+    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(job))
+    print(f"PiCar-X remote on port {args.port}: http://10.42.0.1:{args.port} (picar-demo Wi-Fi) "
+          f"or http://picarx.local:{args.port} (hotspot)", flush=True)
+
+    def shutdown(*_):
+        job.stop(motors_off)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, shutdown)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        job.stop(motors_off)
+
+
+if __name__ == "__main__":
+    main()

@@ -19,7 +19,7 @@ import remote  # noqa: E402
 
 def fake(code):
     """A Job whose every button runs this little Python program instead of the real script."""
-    return remote.Job(command_for=lambda kind, argv: [sys.executable, "-u", "-c", code])
+    return remote.Job(command_for=lambda kind, argv: [sys.executable, "-u", "-c", code], holders_fn=lambda: [])
 
 
 def wait_done(job, timeout=10):
@@ -121,6 +121,52 @@ def test_every_button_points_at_a_real_script():
         if kind == "py" and argv[0] not in remote.SNIPPETS:
             assert (remote.REPO / argv[0]).exists(), f"{key}: {argv[0]} missing"
     assert set(remote.MAIN + remote.MORE) == set(remote.ACTIONS)
+
+
+def test_refuses_when_another_program_has_the_car():
+    job = remote.Job(command_for=lambda kind, argv: [sys.executable, "-c", "pass"],
+                     holders_fn=lambda: [{"pid": 4242, "cmd": "python3 demo/pi_drive.py", "devices": ["/dev/gpiochip0"]}])
+    ok, msg = job.start("drive")
+    assert not ok and "PID 4242" in msg and "Free the car" in msg and job.proc is None
+
+
+def test_finds_a_python_script_holding_the_gpio(tmp_path):
+    """Fake /proc: PID 100 = python holding the GPIO chip, 200 = PipeWire on the camera, 300 = nothing."""
+    gpio, cam = tmp_path / "gpiochip0", tmp_path / "video0"
+    gpio.touch(), cam.touch()
+    for pid, cmd, target in [(100, b"python3\0demo/pi_drive.py", gpio), (200, b"wireplumber", cam), (300, b"python3", None)]:
+        (tmp_path / "proc" / str(pid) / "fd").mkdir(parents=True)
+        (tmp_path / "proc" / str(pid) / "cmdline").write_bytes(cmd)
+        if target:
+            os.symlink(target, tmp_path / "proc" / str(pid) / "fd" / "5")
+    old = remote.HW_DEVICES
+    remote.HW_DEVICES = (str(tmp_path / "gpiochip"), str(tmp_path / "video"))
+    try:
+        found = remote.hardware_holders(str(tmp_path / "proc"))
+    finally:
+        remote.HW_DEVICES = old
+    assert [h["pid"] for h in found] == [100] and found[0]["cmd"] == "python3 demo/pi_drive.py"
+
+
+def test_free_the_car_stops_a_stray_script_then_motors_off():
+    import subprocess
+    p = subprocess.Popen([sys.executable, "-c",
+                          "import time\ntry:\n    time.sleep(30)\nexcept KeyboardInterrupt:\n    pass\n"])
+    time.sleep(0.5)
+    stops = []
+    job = remote.Job(holders_fn=lambda: [{"pid": p.pid, "cmd": "python3 demo/pi_drive.py", "devices": []}],
+                     motors_off_fn=lambda: stops.append(1))
+    ok, msg = job.start("free")
+    p.wait(5)
+    assert ok and msg == "freed the car" and stops == [1]
+    assert any("Ctrl+C sent to PID" in ln for ln in job.state()["lines"])
+
+
+def test_gpio_busy_traceback_gets_a_hint():
+    job = fake("import sys; print(\"lgpio.error: 'GPIO busy'\"); sys.exit(1)")
+    job.start("markers")
+    wait_done(job)
+    assert remote.BUSY_HINT in job.state()["lines"]
 
 
 @pytest.fixture

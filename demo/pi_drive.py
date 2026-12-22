@@ -6,6 +6,7 @@
   python3 demo/pi_drive.py --no-imu         heading from the steering angle only (Section 8 comparison)
   python3 demo/pi_drive.py --no-stream      skip Foxglove
   python3 demo/pi_drive.py --skip-doctor    skip the quick preflight (doctor.py --quick)
+  python3 demo/pi_drive.py --no-start-check  drive even if the markers don't put the car in the start box
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
 
@@ -32,7 +33,7 @@ import numpy as np
 
 from car_frame import load_mat, to_car_frame, best_pair, PAN_SETTING, TILT_SETTING
 from heading import HeadingTracker, heading_from_two_markers, predict_drive, wrap_angle
-from landmarks import fuse_markers
+from landmarks import fuse_markers, landmark_fix
 from markers import make_detector, camera_matrix, measure
 from pi_see_markers import open_camera, SIDE_M, F_PX, SIZE
 from safety import safety_radius, must_stop
@@ -61,6 +62,9 @@ MODEL_Q_DEG2_S = 4.0     # steering-model heading doubt growth (--no-imu) [My re
 CAL_S = 3.0              # gyro bias calibration, car still in the start box
 LOOP_TIMEOUT_S = 0.5     # watchdog: no loop pass for this long = motors off (normal pass ~0.05 s, worst seen 0.084)
 IMU_STALE_S = 0.25       # gyro silent this long = heading can't be trusted = stop (normal ~0.01 s)
+START_CHECK_S = 1.0      # start check: look this long before the motors turn on (Dec 22: "localize before you move")
+START_POS_M = 0.10       # ...markers must put the camera within this of mat.json "start" [My read: tune]
+START_HEADING_DEG = 15   # ...and the car within this of "start_heading_deg" [My read: tune]
 SLOW_LOOP_MS = 200       # count loop passes slower than this (each one = 5 cm driven blind at 0.26 m/s)
 # --------------------------------------------------------------------------------------------
 
@@ -140,6 +144,46 @@ def make_heading(use_imu, h0):
     return th
 
 
+def check_start_pose(seen, mm, start_xy, h0, pos_tol=None, heading_tol_deg=None):
+    """Do the markers in view put the car in the start box, facing along the mat? -> (ok, message).
+
+    seen: one frame's observations in the car frame (to_car_frame), known IDs only.
+    Two markers give the heading (backsight); each marker then gives a position fix (resection).
+    Without this check the car trusts mat.json's start pose blindly: off the mat or facing
+    backwards it would still "drive the route" in its head (found Dec 22).
+    """
+    pos_tol = START_POS_M if pos_tol is None else pos_tol
+    heading_tol_deg = START_HEADING_DEG if heading_tol_deg is None else heading_tol_deg
+    ids = sorted(o["id"] for o in seen or [])
+    if len(ids) < 2:
+        return False, (f"NOT LOCALIZED: sees markers {ids or 'none'}, needs 2. Car in the start box, "
+                       "facing along the mat? Camera at the mat pose? Mat flat, no glare?")
+    a, b = best_pair(seen)
+    h = float(heading_from_two_markers(a, b, mm[a["id"]], mm[b["id"]]))
+    dh = float(np.degrees(wrap_angle(h - h0)))
+    if abs(dh) > heading_tol_deg:
+        return False, (f"NOT LOCALIZED: markers {ids} say the car points {dh:+.0f} deg off the mat direction "
+                       f"(limit {heading_tol_deg:.0f}). Straighten it in the start box.")
+    pos = np.mean([landmark_fix(o, mm[o["id"]], h) for o in seen], axis=0)
+    off = float(np.linalg.norm(pos - np.asarray(start_xy, float)))
+    if off > pos_tol:
+        return False, (f"NOT LOCALIZED: markers {ids} put the car {off*100:.0f} cm from the start box "
+                       f"(limit {pos_tol*100:.0f} cm) at x {pos[0]:.2f} y {pos[1]:.2f}. Move it into the box.")
+    return True, f"localized: markers {ids}, {off*100:.1f} cm from start, heading {dh:+.1f} deg"
+
+
+def start_check(cam, det, K, mm, start_xy, h0, seconds=None):
+    """Look for START_CHECK_S and judge the frame with the most known markers."""
+    seconds = START_CHECK_S if seconds is None else seconds
+    best, t_end = [], time.time() + seconds
+    while time.time() < t_end:
+        gray = cv2.cvtColor(cam.capture_array(), cv2.COLOR_BGR2GRAY)
+        seen = [to_car_frame(o) for o in measure(gray, det, K, SIDE_M) if o["id"] in mm]
+        if len(seen) > len(best):
+            best = seen
+    return check_start_pose(best, mm, start_xy, h0)
+
+
 def battery_volts():
     """Battery voltage from the Robot HAT: ADC A4 behind a 20k/10k divider, so x3 (SunFounder
     Robot HAT V4 docs). Speed per motor power drops as the battery drains. None if unreadable."""
@@ -180,12 +224,20 @@ def run(px, args):
     h0 = np.radians(mat["start_heading_deg"])
     fox = open_stream(not args.no_stream)
     cam = open_camera()
+    det = make_detector()
+    K = camera_matrix(F_PX, SIZE[0], SIZE[1])
+    if not args.no_start_check:
+        # Localize before you move: before the gyro calibration and Foxglove wait, so a bad start fails fast.
+        ok, msg = start_check(cam, det, K, mm, mat["start"], h0)
+        print(msg)
+        if not ok:
+            cam.stop()
+            print("Not driving. Fix the line above (or --no-start-check if you know why).")
+            return
     if fox:
         # The server only lives while this script runs, so connect Foxglove BEFORE the car drives.
         input("Connect Foxglove to ws://picarx.local:8765 now, then press Enter (car must sit still)...")
     head = make_heading(not args.no_imu, h0)
-    det = make_detector()
-    K = camera_matrix(F_PX, SIZE[0], SIZE[1])
     kf = KalmanFilter(mat["start"], np.eye(2) * P0_M ** 2)
     zone = mat["red_zone"]                      # the printed red polygon (Larkin turn passes south of it)
     turn_half_width = (mat["turn_zone_x"][1] - mat["turn_zone_x"][0]) / 2
@@ -327,6 +379,7 @@ def main():
     ap.add_argument("--no-imu", action="store_true")
     ap.add_argument("--no-stream", action="store_true")
     ap.add_argument("--skip-doctor", action="store_true")
+    ap.add_argument("--no-start-check", action="store_true", help="drive even if not localized in the start box")
     args = ap.parse_args()
 
     if not args.skip_doctor:

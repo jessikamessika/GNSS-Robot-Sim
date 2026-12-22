@@ -82,8 +82,8 @@ sleep 2
 
 if systemctl is-active --quiet picar-remote; then
   echo "Phone remote is running, and will start at every boot."
-  echo "  car's Wi-Fi (picar-demo): http://10.42.0.1:8080"
-  echo "  phone hotspot:            http://picarx.local:8080  or  http://$(hostname -I | awk '{print $1}'):8080"
+  echo "  on the phone (hotspot):  http://picarx.local:8080"
+  echo "  or by IP (changes when the hotspot restarts):  http://$(hostname -I | awk '{print $1}'):8080"
 else
   echo "Didn't start. Send Claude the output of:  journalctl -u picar-remote -n 30 --no-pager" >&2
   exit 1

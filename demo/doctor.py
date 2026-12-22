@@ -145,7 +145,7 @@ def clock_status(ntp_synced, year):
     if year < 2026:
         return check("clock", FAIL, f"system year is {year}", "Clock is wrong, so log times are too. From the Mac: see the fix under 'Clock' in the quick start.")
     if ntp_synced is False:
-        return check("clock", WARN, "not time-synced (normal on the picar-demo AP: no internet)",
+        return check("clock", WARN, "not time-synced (no internet time yet)",
                      "Log times may drift from the Mac's. Fine for one run; set the time from the Mac if you compare logs (quick start, 'Clock').")
     return check("clock", PASS, "time-synced" if ntp_synced else f"year {year} (sync status unknown)")
 
@@ -295,7 +295,7 @@ def probe_network():
     active = [l.split(":")[0] for l in sh("nmcli -t -f NAME,TYPE connection show --active").splitlines()
               if ":802-11-wireless" in l or ":wifi" in l]
     if not ips:
-        out.append(check("network", FAIL, "no IP address", "No Wi-Fi: phone hotspot on? Otherwise reboot without it to get the picar-demo AP."))
+        out.append(check("network", FAIL, "no IP address", "No Wi-Fi: turn the phone hotspot on, then power-cycle the car."))
     else:
         out.append(check("network", PASS, f"Wi-Fi {', '.join(active) or '?'}, IP {ips[0]} (Foxglove: ws://{ips[0]}:{FOX_PORT})"))
     s = socket.socket()

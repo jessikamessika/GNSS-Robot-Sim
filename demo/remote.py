@@ -8,9 +8,8 @@ Run it (normally the picar-remote service does this at boot, see install_remote.
   python3 demo/remote.py              serve on port 8080
   python3 demo/remote.py --port 9000  another port
 
-Open on the phone:
-  car's own Wi-Fi (picar-demo):  http://10.42.0.1:8080
-  phone hotspot:                 http://picarx.local:8080   (or http://<Pi IP>:8080)
+Open on the phone (phone hotspot ON before the car boots):
+  http://picarx.local:8080    or    http://<Pi IP>:8080   (hostname -I on the Pi, or the hotspot's device list)
 
 Only one script runs at a time (they share the camera and motors). Python standard library only.
 """
@@ -33,8 +32,9 @@ DEMO = Path(__file__).resolve().parent
 REPO = DEMO.parent
 PORT = 8080
 MAX_LINES = 300          # lines of output the page keeps
-CLOCK_FIX_S = 120        # Pi clock this far from the phone's = set it from the phone (AP has no internet time)
+CLOCK_FIX_S = 120        # Pi clock this far from the phone's = set it from the phone (e.g. no internet time yet)
 SIGINT_WAIT_S = 3.0      # STOP: wait this long after Ctrl+C before force-killing
+HW_DEVICES = ("/dev/gpiochip", "/dev/video", "/dev/media")   # motors/servos (lgpio) and camera
 
 # Small jobs that aren't scripts in demo/. Run inside the child shim below.
 SNIPPETS = {
@@ -60,11 +60,13 @@ ACTIONS = {
     "git_pull":    ("git pull (hotspot only)", ("sh", ["git", "pull"])),
     "reboot":      ("Reboot Pi", ("sh", ["sudo", "-n", "/usr/sbin/reboot"])),
     "poweroff":    ("Shut down Pi", ("sh", ["sudo", "-n", "/usr/sbin/poweroff"])),
+    "free":        ("Free the car (stop other scripts)", ("free", [])),
 }
 MAIN = ["doctor", "drive", "drive_stop"]
 MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
-        "git_pull", "reboot", "poweroff"]
-CONFIRM = {"git_pull", "reboot", "poweroff"}
+        "free", "git_pull", "reboot", "poweroff"]
+CONFIRM = {"free", "git_pull", "reboot", "poweroff"}
+BUSY_HINT = "HINT: another program has the car. Press More -> Free the car (or Reboot Pi), then try again."
 
 
 def child_command(kind, argv):
@@ -89,11 +91,99 @@ def run_child(argv):
     runpy.run_path(str(REPO / argv[0]), run_name="__main__")
 
 
+def hardware_holders(proc_root="/proc", skip=()):
+    """Other Python programs that have the car's GPIO or camera open (e.g. a script left running
+    over SSH). Each holds the pins until it exits, so a new script gets 'GPIO busy'.
+    Only processes we may look at (your own user) show up. Returns [{pid, cmd, devices}]."""
+    out = []
+    try:
+        pids = [int(d) for d in os.listdir(proc_root) if d.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        if pid == os.getpid() or pid in skip:
+            continue
+        fd_dir = os.path.join(proc_root, str(pid), "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        held = set()
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith(HW_DEVICES):
+                held.add(target)
+        if not held:
+            continue
+        try:
+            with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        except OSError:
+            cmd = ""
+        if "python" in cmd:           # skip non-Python users of the camera (e.g. a desktop's PipeWire)
+            out.append({"pid": pid, "cmd": cmd, "devices": sorted(held)})
+    return out
+
+
+def describe(holders):
+    return "; ".join(f"PID {h['pid']}: {h['cmd'][:80]}" for h in holders)
+
+
+def free_car(holders, wait_s=None, motors_off_fn=None):
+    """Ctrl+C each holder, force-kill any that ignore it, then motors off. Returns log lines."""
+    wait_s = SIGINT_WAIT_S if wait_s is None else wait_s
+    lines = []
+    if not holders:
+        lines.append("no other program has the car")
+    for h in holders:
+        try:
+            os.kill(h["pid"], signal.SIGINT)
+            lines.append(f"Ctrl+C sent to PID {h['pid']}: {h['cmd'][:80]}")
+        except ProcessLookupError:
+            lines.append(f"PID {h['pid']} already gone")
+        except PermissionError:
+            lines.append(f"PID {h['pid']} belongs to another user: can't stop it. Reboot Pi instead.")
+    t_end = time.time() + wait_s
+    alive = [h["pid"] for h in holders]
+    while alive and time.time() < t_end:
+        time.sleep(0.1)
+        alive = [p for p in alive if _alive(p)]
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            lines.append(f"PID {pid} ignored Ctrl+C: force-killed")
+        except (ProcessLookupError, PermissionError):
+            pass
+    if holders and motors_off_fn:
+        motors_off_fn()
+        lines.append("motors off")
+    return lines
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:                               # a zombie (exited, not yet reaped by its parent) is gone for us
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
 class Job:
     """The one script running now (or the last one), with its output."""
 
-    def __init__(self, command_for=child_command):
+    def __init__(self, command_for=child_command, holders_fn=hardware_holders, motors_off_fn=None):
         self.command_for = command_for
+        self.holders_fn = holders_fn
+        self.motors_off_fn = motors_off_fn
         self.lock = threading.Lock()
         self.proc = None
         self.key = None
@@ -107,10 +197,16 @@ class Job:
         return self.proc is not None and self.proc.poll() is None
 
     def start(self, key):
+        if ACTIONS[key][1][0] == "free":
+            return self._free(key)
         with self.lock:
             if self.running():
                 return False, f"{ACTIONS[self.key][0]} is still running: press STOP first"
             label, (kind, argv) = ACTIONS[key]
+            if kind == "py":
+                holders = self.holders_fn()
+                if holders:
+                    return False, f"The car is in use by {describe(holders)}. Stop it there, or More -> Free the car."
             self.lines.clear()
             self.cur, self.overwrite, self.exit = "", False, None
             self.key, self.started = key, time.time()
@@ -122,6 +218,17 @@ class Job:
                 start_new_session=True)      # own process group (STOP hits the whole job), no terminal
             threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
             return True, f"started: {label}"
+
+    def _free(self, key):
+        if self.running():
+            return False, f"{ACTIONS[self.key][0]} is running from this page: press STOP instead"
+        holders = self.holders_fn()
+        lines = free_car(holders, motors_off_fn=self.motors_off_fn)   # outside the lock: can take seconds
+        with self.lock:
+            self.key, self.exit = key, 0
+            self.lines.clear()
+            self.lines.extend(["$ free the car", *lines])
+        return True, "freed the car" if holders else "nothing to free"
 
     def _read(self, proc):
         while True:
@@ -135,6 +242,8 @@ class Job:
                 self.lines.append(self.cur)
                 self.cur = ""
             self.exit = code
+            if code and any("GPIO busy" in ln or "Device or resource busy" in ln for ln in self.lines):
+                self.lines.append(BUSY_HINT)
             self.lines.append(f"-- finished (exit {code}) --")
 
     def _feed(self, text):
@@ -318,10 +427,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=PORT)
     args = ap.parse_args()
-    job = Job()
+    job = Job(motors_off_fn=motors_off)
     server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(job))
-    print(f"PiCar-X remote on port {args.port}: http://10.42.0.1:{args.port} (picar-demo Wi-Fi) "
-          f"or http://picarx.local:{args.port} (hotspot)", flush=True)
+    print(f"PiCar-X remote on port {args.port}: http://picarx.local:{args.port} "
+          f"or http://<hostname -I>:{args.port}", flush=True)
 
     def shutdown(*_):
         job.stop(motors_off)

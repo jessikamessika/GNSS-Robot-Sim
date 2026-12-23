@@ -7,6 +7,7 @@
   python3 demo/pi_drive.py --no-stream      skip Foxglove
   python3 demo/pi_drive.py --skip-doctor    skip the quick preflight (doctor.py --quick)
   python3 demo/pi_drive.py --no-start-check  drive even if the markers don't put the car in the start box
+  python3 demo/pi_drive.py --mode stop --cover 1 2   Act 2 "tunnel": localize, then pause while you cover markers 1+2
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
 
@@ -234,6 +235,12 @@ def run(px, args):
             cam.stop()
             print("Not driving. Fix the line above (or --no-start-check if you know why).")
             return
+    covered = set(getattr(args, "cover", None) or [])
+    if covered:
+        # Act 2 ("tunnel", Dec 23): localize on the markers first, THEN lose them, like GNSS
+        # dropping at a tunnel entrance. The start check needs markers 0 + 1, so cover after it.
+        input(f"Localized. Cover marker(s) {sorted(covered)} with paper now (don't bump the car), "
+              "then press Enter...")
     if fox:
         # The server only lives while this script runs, so connect Foxglove BEFORE the car drives.
         input("Connect Foxglove to ws://picarx.local:8765 now, then press Enter (car must sit still)...")
@@ -261,6 +268,7 @@ def run(px, args):
     phase, reason, h_turn0, t_turn0, frames = "straight", "", None, None, 0
     lane_y = mat["start"][1]                    # drive along the start line's y
     sonar_ok = sonar_n = slow = 0
+    covered_seen, last_fix_x = 0, None          # Act 2: did a covered marker leak through? where was the last fix?
     loop_ms_max = 0.0
     wd = Watchdog(px)
     t0 = t_prev = time.time()
@@ -301,6 +309,9 @@ def run(px, args):
             # 3. position update from each marker
             sigma_angle = float(np.hypot(1.0, np.degrees(np.sqrt(var))))   # 1 deg bearing + heading doubt
             used = fuse_markers(kf, seen, mm, h, F_PX, SIDE_M, sigma_angle_deg=sigma_angle)
+            covered_seen += sum(o["id"] in covered for o in seen)
+            if used:
+                last_fix_x = float(kf.x[0])
 
             # 4. decide
             buffer = safety_radius(kf.P, K_SIGMA)
@@ -365,6 +376,11 @@ def run(px, args):
               f"gyro {head.hz:.0f} Hz   log {log_path.name}")
         print(f"health: slowest loop {loop_ms_max:.0f} ms, {slow} passes over {SLOW_LOOP_MS} ms, "
               f"ultrasonic echoes {sonar_ok}/{sonar_n}, CPU {cpu_temp_c()} C")
+        if last_fix_x is not None:
+            print(f"last marker fix at x {last_fix_x:.2f} m, then {kf.x[0] - last_fix_x:.2f} m blind (estimate)")
+        if covered:
+            print(f"covered {sorted(covered)}: seen {covered_seen} times"
+                  + ("  -> paper slipped or too thin: DON'T COUNT this run" if covered_seen else "  (good)"))
         if fox:
             try:
                 input("Foxglove still connected: look at the plots, then press Enter to close the stream...")
@@ -380,6 +396,8 @@ def main():
     ap.add_argument("--no-stream", action="store_true")
     ap.add_argument("--skip-doctor", action="store_true")
     ap.add_argument("--no-start-check", action="store_true", help="drive even if not localized in the start box")
+    ap.add_argument("--cover", type=int, nargs="+", metavar="ID",
+                    help="Act 2: after the start check, pause so you can cover these marker IDs")
     args = ap.parse_args()
 
     if not args.skip_doctor:

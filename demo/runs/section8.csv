@@ -5,3 +5,9 @@ run-20261220-224005.csv,imu,normal,129.5,26.6,26.0
 run-20261220-224403.csv,no-imu,normal,130.3,45.8,38.8
 run-20261220-224851.csv,imu,normal,124.8,24.4,24.1
 run-20261220-225357.csv,no-imu,normal,130.1,39.8,34.2
+run-20261223-115744.csv,imu,covered,120.8,25.4,25.0
+run-20261223-115956.csv,no-imu,covered,118.8,37.8,32.7
+run-20261223-120233.csv,imu,covered,121.4,23.1,25.2
+run-20261223-120410.csv,no-imu,covered,115.3,38.6,33.3
+run-20261223-114457.csv,imu,covered-turn,107.5,-4.0,16.0
+run-20261223-115033.csv,no-imu,covered-turn,111.5,-4.0,15.5

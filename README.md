@@ -1,72 +1,95 @@
+<!-- README draft v1 (Dec 23 2026, by Claude for Jess to review). Replaces the repo README.md.
+     Changes vs the live README (commit cd06451): car work moved up, results table with honest numbers,
+     "who wrote what", status table updated, layout lists the car scripts. Nothing committed or pushed.
+     Dec 23: GIF + car photos added (app/public/media/picar_*).
+     TODOs: 1) check every number against field-lessons-and-pitch-lines.md, 2) delete these comments. -->
+
 # GNSS-Robot-Sim
 
 [![tests](https://github.com/jessikamessika/GNSS-Robot-Sim/actions/workflows/tests.yml/badge.svg)](https://github.com/jessikamessika/GNSS-Robot-Sim/actions/workflows/tests.yml)
 
-**Can a sidewalk robot tell when it doesn't know where it is, and stop before it's too late?**
+**Can a robot tell when it doesn't know where it is, and stop before it's too late?**
 
-This project fuses noisy GNSS with odometry in a Kalman filter, then turns the filter's own uncertainty into a safety buffer. The robot stops before a no-go zone when it is unsure, instead of trusting a bad position fix. It runs in two places: a simulation of a real San Francisco construction detour, and a camera-based landmark demo that is moving onto a small robot car.
+I'm a survey and geospatial person learning robot localization by building it. This repo has two parts: a small robot car that localizes from markers at surveyed points plus a gyro, and a simulation of a sidewalk robot on a real San Francisco construction detour with noisy GNSS. Both use a Kalman filter I wrote from scratch, and both turn the filter's own uncertainty into a safety buffer.
+
+<p align="center">
+  <img src="app/public/media/picar_covered_turn.gif" width="360" alt="A small robot car drives along a printed street map with two of its markers covered, then turns at the green Larkin turn zone. A timelapse follows of its stopping position being measured with a tape and ruler."><br>
+  <em>Markers covered: the car turns blind (2x speed). Then I measure where it stopped on separate straight runs (timelapse).</em>
+</p>
+
+## 1. The robot car (`demo/`)
+
+A SunFounder PiCar-X on a Raspberry Pi 5, with an MPU-6050 gyro I wired in, driving on a printed mat.
+
+<p align="center">
+  <img src="app/public/media/picar_front.jpg" width="370" alt="Front of the PiCar-X: a small camera mounted above two round ultrasonic sensors">
+  <img src="app/public/media/picar_marker_calibration.jpg" width="370" alt="Back of the PiCar-X, with its camera facing a printed ArUco marker on the wall during calibration"><br>
+  <em>Front: the camera that reads the markers, above the ultrasonic sensor (a backup stop for anything closer than 15 cm). Back: calibrating against an ArUco marker.</em>
+</p>
+
+- **Predict:** dead reckoning from the commanded speed (measured 0.258 m/s, 2.7% spread over 5 runs) plus gyro heading. The car has no wheel encoders.
+- **Update:** the camera detects ArUco markers at surveyed mat positions (OpenCV `solvePnP`). Each sighting becomes a position fix with its own error ellipse, fused into the filter (loosely coupled).
+- **Stop rule:** a safety circle (3σ of the ellipse's long axis) is checked against the no-go zone. If they touch, it stops.
+
+### Results (small samples, measured with rulers and tape)
+
+| Test | Result | Runs |
+|---|---|---|
+| Gyro on vs off, stop position | Position error **8.3 → 1.4 cm**, heading error **18° → 1.3°** | 3 each |
+| Markers covered for 0.88 m (fake tunnel), straight | Drift **4.4 cm with the gyro vs 15.4 cm without** (5% vs 18% of the blind distance) | 2 each |
+| Same, true error vs the car's own safety buffer | **~0.4×** with the gyro, **1.2–1.5×** without | 2 each |
+| Blind turn | **Both broke their bound** (gyro: 21 cm real error vs 12 cm buffer). A gyro can't measure distance, so wheel odometry is next | 1 each |
+| Stop before the no-go zone, straight runs | **10/10** stopped 5–20 cm short (measured from the camera) | 10 |
+
+### Deployment tooling (tested on the car)
+
+| Tool | What it does | Tested |
+|---|---|---|
+| `doctor.py` preflight | Checks battery, gyro, camera, clock, network and a camera check bar before the car moves. A FAIL blocks driving. | Caught 7/7 planted setup faults |
+| Stale-gyro stop | Stops the motors if the gyro goes quiet for 0.25 s | Stopped in 282–310 ms with the wire pulled |
+| Watchdog | Cuts the motors if the main loop hangs for 0.5 s | 1 faked camera hang |
+| Start check | Won't move until 2 markers put it within 10 cm and 15° of the start pose | Unit tests; on-car check pending |
+| Field log | What broke, and what I changed | 20 lessons so far <!-- TODO: link once the field log is in the repo --> |
+
+## 2. Simulation: the Broadway Tunnel detour (`api/`)
+
+The [Broadway Tunnel south bore closure ↗](https://www.sfmta.com/traffic-impacts-chinatown-public-health-center-construction) (SFMTA, Stage 1) forces an eastbound sidewalk robot off Broadway at Larkin Street. Past that corner there is no safe way back, and the sidewalk route passes only **2.7 m** from the no-return zone.
+
+- Scene from hand-digitized GeoJSON: the 1,280 m detour, the closed bore and the no-return zone.
+- Simulated GNSS (open sky, urban canyon with correlated error, outage at Larkin) and drifting wheel odometry.
+- 500 Monte Carlo runs per scenario, scored on turning at Larkin too early or too late.
+
+**Results:** in the urban canyon, the filter cut wrong turns from about **41% (raw GNSS) to 16%**. Moving one no-go-zone vertex by ~1.7 m changed the raw-GNSS miss rate from **37% to 20%**, so map accuracy matters as much as the filter.
 
 ![Simulated robot following the Broadway Tunnel detour in Foxglove, with a GNSS outage at Larkin Street](app/public/media/SF_demo_Foxglove_02.gif)
 
-## The problem
+## 3. ROS 2 replay (`ros2_ws/`)
 
-Delivery robots on city sidewalks need to know where they are to within a metre or two. In downtown streets, buildings block and reflect satellite signals, so GNSS error grows to several metres and can disappear entirely. Wheel odometry fills the gaps but drifts. A robot that misjudges its position by 3 m at the wrong corner ends up somewhere it can't come back from.
+Replays simulated runs as ROS 2 Jazzy topics (`/gnss/fix`, `/odom`) from Docker, records MCAP rosbags and views them in Foxglove through `foxglove_bridge`.
 
-The scenario here is real: the [Broadway Tunnel south bore closure ↗](https://www.sfmta.com/traffic-impacts-chinatown-public-health-center-construction) in San Francisco (SFMTA, Stage 1). An eastbound sidewalk robot has to leave Broadway at Larkin Street and follow the official detour (Larkin → Pacific → Powell → Broadway). Past the Larkin corner there is no safe way back, and the sidewalk route passes only **2.7 m** from that no-return zone.
+## Who wrote what
 
-## What it does
-
-### 1. Simulation: the Broadway detour (`api/`)
-- Builds the scene from hand-digitized GeoJSON: the 1,280 m sidewalk detour route, the closed bore, and the no-return zone.
-- Drives a robot along the route with simulated GNSS (open sky, urban canyon with correlated error, signal outage at Larkin) and drifting wheel odometry.
-- Estimates position with a Kalman filter written from scratch in NumPy, and scores each run on whether the robot turns at Larkin too early or too late.
-- Runs 500 Monte Carlo trials per scenario.
-
-**Result:** in the urban canyon scenario, the filter cut wrong turns at the Larkin corner from about **41% (raw GNSS) to 16%** (500 runs).
-
-<img src="app/public/media/step3_larkin_urban_canyon.png" width="520" alt="Larkin corner, urban canyon: raw GNSS fixes scatter by several metres while the Kalman filter stays close to the true path">
-
-### 2. Landmark localization demo (`demo/`)
-- A camera detects printed ArUco markers placed at surveyed positions on a floor mat (OpenCV, `solvePnP`).
-- Each sighting becomes a position fix with its own error ellipse, which grows with distance and viewing angle.
-- The same Kalman filter fuses the fixes. Between sightings, its uncertainty grows.
-- A safety circle (3σ of the ellipse's long axis) is checked against the no-go band. If the circle touches it, the robot stops.
-- Try it: cover the markers with your hand. With no fixes, the ellipse grows and the stop fires earlier, which is the behaviour you want when a signal is jammed.
-
-Runs today as a handheld laptop-webcam demo. Next: on a SunFounder PiCar-X with a Raspberry Pi 5.
-
-![Handheld demo: webcam detects marker ID 2, and the live map shows the position estimate inside the no-go band with STOP](app/public/media/Marker_demo_screenshot_20261206.png)
-
-<!-- TODO: add a photo of the PiCar-X on the printed mat once it's built -->
-
-### 3. ROS 2 replay (`ros2_ws/`)
-- Exports simulated runs to CSV and replays them as ROS 2 Jazzy topics (`/gnss/fix`, `/odom`) from a Docker container.
-- Records rosbags (MCAP) and visualizes them in Foxglove through `foxglove_bridge`.
-
-![Foxglove: odometry speed plot and GNSS fixes on the map after the Larkin turn](app/public/media/Foxglove_after_turn_20261203_cropped.png)
+I wrote the Kalman filter, the marker position fixes and the gyro heading filter. I did the wiring and soldering, surveyed the mat, and ran every test and measurement. Claude (AI) wrote the drive loop, preflight, watchdog, stop rule, phone control page and comparison script. I reviewed them and then tried to break them on the real car.
 
 ## Status and next steps
 
 | | Status |
 |---|---|
-| SF scene + simulated sensors | Done |
-| 2-state Kalman filter + Monte Carlo scoring | Done |
-| Landmark localization + stop rule (handheld) | Done |
+| SF scene, simulated sensors, Kalman filter, Monte Carlo scoring | Done |
 | ROS 2 replay + Foxglove | Done |
-| Filter that estimates wheel and gyro bias | In progress |
+| Car: marker fixes + gyro heading, stop rule, preflight, watchdog | Done, tested on the car |
+| Wi-Fi vs onboard latency test | Script written, not yet run |
 | Reject a moved (spoofed) marker with an innovation gate | Planned |
-| Port to PiCar-X, measure stop error with a tape measure | Planned (Dec 2026) |
+| Wheel odometry, and visual poses from a camera map instead of markers | Next |
 
 ## Repository layout
 
 ```
-api/
-  scene/      SF scene: GeoJSON inputs, loaders, plots
-  sim/        robot, sensors, scenarios, Kalman filter, Monte Carlo runner
-  tests/      pytest suite for the scene, sim, and filter
-app/          map viewer (in progress); public/data holds the WGS84 scene
-demo/         ArUco landmark localization, safety stop, handheld demo + tests
-ros2_ws/      ROS 2 Jazzy workspace (Docker), sim_bridge replay package
+api/         simulation: scene (GeoJSON, loaders), sim (robot, sensors, filter, Monte Carlo), tests
+demo/        car + handheld demo: pi_drive.py (drive loop), doctor.py (preflight), imu.py, heading.py,
+             landmarks.py, safety.py, remote.py (phone page), tests (test_*.py)
+ros2_ws/     ROS 2 Jazzy workspace (Docker), sim_bridge replay package
+app/         map viewer (in progress); public/data holds the WGS84 scene
 ```
 
 ## Quick start
@@ -74,21 +97,18 @@ ros2_ws/      ROS 2 Jazzy workspace (Docker), sim_bridge replay package
 Needs Python 3.12+ and [uv](https://docs.astral.sh/uv/). Run from the repo root.
 
 ```bash
-uv sync                                  # install dependencies (incl. OpenCV for the camera demo)
-uv run pytest                            # all tests: scene, simulation, filter, camera demo
+uv sync                                  # install dependencies
+uv run pytest                            # all tests
 uv run python -m api.sim.run_once        # Monte Carlo table + Larkin plot
+uv run python demo/handheld.py           # webcam marker demo (print demo/markers/marker_sheet.pdf at 100%)
 ```
 
-Landmark demo (needs a webcam and markers printed at 100% from `demo/markers/marker_sheet.pdf`):
-
-```bash
-uv run python demo/handheld.py           # q = quit, r = reset the filter
-```
+<!-- TODO: add a one-line "on the car" quick start, e.g. python demo/doctor.py then python demo/pi_drive.py --mode stop -->
 
 ## Data credits
 
-- **Closure and detour information:** [San Francisco Municipal Transportation Agency (SFMTA)](https://www.sfmta.com/traffic-impacts-chinatown-public-health-center-construction), Broadway Tunnel Stage 1 closure.
-- **Basemap imagery** used to hand-digitize the scene geometry: © [MapTiler](https://www.maptiler.com/copyright/) © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+- **Closure and detour information:** [SFMTA](https://www.sfmta.com/traffic-impacts-chinatown-public-health-center-construction), Broadway Tunnel Stage 1 closure.
+- **Basemap imagery** used to hand-digitize the scene: © [MapTiler](https://www.maptiler.com/copyright/) © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 ## License
 

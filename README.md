@@ -1,16 +1,10 @@
-<!-- README draft v1 (Dec 23 2026, by Claude for Jess to review). Replaces the repo README.md.
-     Changes vs the live README (commit cd06451): car work moved up, results table with honest numbers,
-     "who wrote what", status table updated, layout lists the car scripts. Nothing committed or pushed.
-     Dec 23: GIF + car photos added (app/public/media/picar_*).
-     TODOs: 1) check every number against field-lessons-and-pitch-lines.md, 2) delete these comments. -->
-
 # GNSS-Robot-Sim
 
 [![tests](https://github.com/jessikamessika/GNSS-Robot-Sim/actions/workflows/tests.yml/badge.svg)](https://github.com/jessikamessika/GNSS-Robot-Sim/actions/workflows/tests.yml)
 
 **Can a robot tell when it doesn't know where it is, and stop before it's too late?**
 
-I'm a survey and geospatial person learning robot localization by building it. This repo has two parts: a small robot car that localizes from markers at surveyed points plus a gyro, and a simulation of a sidewalk robot on a real San Francisco construction detour with noisy GNSS. Both use a Kalman filter I wrote from scratch, and both turn the filter's own uncertainty into a safety buffer.
+I'm a survey and geospatial person learning robot localization by building it. This repo has two parts: a small robot car that localizes from printed markers at surveyed points plus a gyro, and a simulation of a sidewalk robot on a real San Francisco construction detour with noisy GNSS. Both use a Kalman filter I wrote from scratch, and both turn the filter's own uncertainty into a safety buffer.
 
 <p align="center">
   <img src="app/public/media/picar_covered_turn.gif" width="360" alt="A small robot car drives along a printed street map with two of its markers covered, then turns at the green Larkin turn zone. A timelapse follows of its stopping position being measured with a tape and ruler."><br>
@@ -31,6 +25,8 @@ A SunFounder PiCar-X on a Raspberry Pi 5, with an MPU-6050 gyro I wired in, driv
 - **Update:** the camera detects ArUco markers at surveyed mat positions (OpenCV `solvePnP`). Each sighting becomes a position fix with its own error ellipse, fused into the filter (loosely coupled).
 - **Stop rule:** a safety circle (3σ of the ellipse's long axis) is checked against the no-go zone. If they touch, it stops.
 
+**Markers are a stand-in, not markerless visual positioning.** Each marker gives the camera a known point with a measurable error, which let me build and test the filter, the safety buffer and the failure cases first. Markerless systems scan a space to build a map of its natural features, then match live camera images against that map to relocalize. This car doesn't do that yet. It's the next step, and the filter won't need to change: it accepts any position fix that comes with an error estimate. The closest I've done is mapping from the air: 3D terrain models from overlapping drone photos (RTK photogrammetry) for my thesis.
+
 ### Results (small samples, measured with rulers and tape)
 
 | Test | Result | Runs |
@@ -46,7 +42,7 @@ A SunFounder PiCar-X on a Raspberry Pi 5, with an MPU-6050 gyro I wired in, driv
 | Tool | What it does | Tested |
 |---|---|---|
 | `doctor.py` preflight | Checks battery, gyro, camera, clock, network and a camera check bar before the car moves. A FAIL blocks driving. | Caught 7/7 planted setup faults |
-| Stale-gyro stop | Stops the motors if the gyro goes quiet for 0.25 s | Stopped in 282–310 ms with the wire pulled |
+| Stale-gyro stop | Stops the motors if the gyro goes quiet for 0.25 s | Stopped in 282–310 ms with the wire pulled (wheels off the ground) |
 | Watchdog | Cuts the motors if the main loop hangs for 0.5 s | 1 faked camera hang |
 | Start check | Won't move until 2 markers put it within 10 cm and 15° of the start pose | Unit tests; on-car check pending |
 | Field log | What broke, and what I changed | 20 lessons so far <!-- TODO: link once the field log is in the repo --> |
@@ -80,7 +76,8 @@ I wrote the Kalman filter, the marker position fixes and the gyro heading filter
 | Car: marker fixes + gyro heading, stop rule, preflight, watchdog | Done, tested on the car |
 | Wi-Fi vs onboard latency test | Script written, not yet run |
 | Reject a moved (spoofed) marker with an innovation gate | Planned |
-| Wheel odometry, and visual poses from a camera map instead of markers | Next |
+| Wheel odometry | Next |
+| Markerless visual positioning: build a map from camera images, relocalize on it, feed those fixes to the same filter | Next |
 
 ## Repository layout
 

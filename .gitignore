@@ -34,3 +34,7 @@ ros2_ws/skeletons/
 
 # Claude
 .claude-tmp/
+# Car run logs: one copy on the Pi, scp to the Mac, not in git
+demo/runs/run-*.csv
+demo/runs/doctor-*.txt
+demo/last_frame.jpg

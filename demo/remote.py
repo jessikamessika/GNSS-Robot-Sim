@@ -50,6 +50,8 @@ ACTIONS = {
     "doctor":      ("Preflight check", ("py", ["demo/doctor.py"])),
     "drive":       ("Drive: turn onto Larkin", ("py", ["demo/pi_drive.py", "--no-stream"])),
     "drive_stop":  ("Drive: stop before the red line", ("py", ["demo/pi_drive.py", "--mode", "stop", "--no-stream"])),
+    # Blind: no markers needed, drives the mat route from memory. The camera must still open.
+    "drive_nomat": ("Drive: no mat (needs 1.5 m clear)", ("py", ["demo/pi_drive.py", "--no-start-check", "--no-stream"])),
     "markers":     ("See markers (mat pose)", ("py", ["demo/pi_see_markers.py", "--pose"])),
     "drive_noimu": ("Drive without gyro", ("py", ["demo/pi_drive.py", "--no-imu", "--no-stream"])),
     "drive_fox":   ("Drive + Foxglove (waits for Enter)", ("py", ["demo/pi_drive.py"])),
@@ -62,7 +64,7 @@ ACTIONS = {
     "poweroff":    ("Shut down Pi", ("sh", ["sudo", "-n", "/usr/sbin/poweroff"])),
     "free":        ("Free the car (stop other scripts)", ("free", [])),
 }
-MAIN = ["doctor", "drive", "drive_stop"]
+MAIN = ["doctor", "drive", "drive_stop", "drive_nomat"]
 MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
         "free", "git_pull", "reboot", "poweroff"]
 CONFIRM = {"free", "git_pull", "reboot", "poweroff"}

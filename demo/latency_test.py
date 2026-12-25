@@ -8,7 +8,7 @@ Both are timed on the Pi's own clock (round trip), so the Pi and Mac clocks don'
 The car does NOT drive. No sudo needed.
 
 Usage, one terminal on each machine (start the Pi first):
-  Pi : python3 demo/latency_test.py --label ap-1m
+  Pi : python3 demo/latency_test.py --label near
   Mac: uv run python demo/latency_test.py --mac --pi picarx.local
 Pi options: --frames 300  --hz 10  --width 640 (frame size sent to the Mac; 0 = full 1296)
             --quality 60  --onboard-only (no Mac needed)
@@ -235,7 +235,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mac", action="store_true", help="run the Mac side")
     ap.add_argument("--pi", dest="pi_host", default="picarx.local", help="(Mac) the car's address")
-    ap.add_argument("--label", default="test", help="(Pi) name for this condition, e.g. ap-1m")
+    ap.add_argument("--label", default="test", help="(Pi) name for this condition, e.g. near")
     ap.add_argument("--frames", type=int, default=300)
     ap.add_argument("--hz", type=float, default=10.0)
     ap.add_argument("--width", type=int, default=640, help="(Pi) width sent to the Mac; 0 = full size")

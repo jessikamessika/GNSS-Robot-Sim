@@ -77,6 +77,18 @@ def child_command(kind, argv):
     return [sys.executable, "-u", str(Path(__file__).resolve()), "--child", *argv]
 
 
+def skip_needless_sudo(popen=os.popen):
+    """Picarx() runs `sudo chmod/chown` on its settings file every time, even when the file is
+    already fine. From this page sudo can't ask for a password, so it only prints an error that
+    looks like one is needed. Skip the command when we can already read and write the path."""
+    def wrapped(cmd, *a, **k):
+        parts = cmd.split()
+        if parts[:2] in (["sudo", "chmod"], ["sudo", "chown"]) and os.access(parts[-1], os.R_OK | os.W_OK):
+            return popen("true", *a, **k)
+        return popen(cmd, *a, **k)
+    return wrapped
+
+
 def run_child(argv):
     """Runs inside the child process: patch what breaks without a login terminal, then run the script."""
     try:
@@ -84,6 +96,7 @@ def run_child(argv):
     except OSError:
         # Picarx() calls os.getlogin(), which fails under systemd (no login terminal). Same answer, safely.
         os.getlogin = lambda: pwd.getpwuid(os.getuid()).pw_name
+    os.popen = skip_needless_sudo()
     os.chdir(REPO)
     sys.path.insert(0, str(DEMO))
     if argv[0] in SNIPPETS:

@@ -202,3 +202,16 @@ def test_http_page_run_state_stop(server):
     code, body = call(base + "/api/stop", {})
     assert code == 200 and stops == [1]
     assert json.loads(call(base + "/api/clock", {"epoch_s": 1.0})[1])["msg"] == "clock ok"
+
+
+def test_no_password_needed_when_config_is_writable(tmp_path):
+    """Picarx()'s sudo chmod/chown is skipped if we can already use the file, and only then."""
+    ran = []
+    popen = remote.skip_needless_sudo(lambda cmd: ran.append(cmd))
+    conf = tmp_path / "picar-x.conf"
+    conf.write_text("x")
+    popen(f"sudo chmod 777 {conf}")
+    popen(f"sudo chown -R me:me {tmp_path}")
+    popen("sudo chmod 777 /no/such/file")
+    popen("sudo reboot")
+    assert ran == ["true", "true", "sudo chmod 777 /no/such/file", "sudo reboot"]

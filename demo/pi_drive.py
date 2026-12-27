@@ -10,7 +10,7 @@
   python3 demo/pi_drive.py --mode stop --cover 1 2   Act 2 "tunnel": localize, then pause while you cover markers 1+2
   python3 demo/pi_drive.py --mode stop --spoof 1     Act 3: localize, then pause while you move marker 1
   python3 demo/pi_drive.py --mode stop --spoof 1 --no-gate   the same, but trusting every marker (the "before")
-  python3 demo/pi_drive.py --mode stop --shutter-ms 8   short camera exposure: less blur while driving
+  python3 demo/pi_drive.py --mode stop --shutter-ms 0   camera exposure fully automatic (default: 8 ms at most)
   python3 demo/pi_drive.py --mode stop --save-frames    keep the camera images of the run, to see why a marker was missed
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
@@ -72,6 +72,7 @@ IMU_STALE_S = 0.25       # gyro silent this long = heading can't be trusted = st
 START_CHECK_S = 1.0      # start check: look this long before the motors turn on (Dec 22: "localize before you move")
 START_POS_M = 0.10       # ...markers must put the camera within this of mat.json "start" [My read: tune]
 START_HEADING_DEG = 15   # ...and the car within this of "start_heading_deg" [My read: tune]
+SHUTTER_MS = 8           # longest camera exposure. Dec 26, dim room, 2 runs each: 63 marker sightings at 8 ms, 14 at 30 ms (automatic)
 MAX_SAVED_FRAMES = 150   # --save-frames: kept in memory until the car has stopped (about 190 MB, 5 s at 30 Hz)
 SLOW_LOOP_MS = 200       # count loop passes slower than this (each one = 5 cm driven blind at 0.26 m/s)
 # --------------------------------------------------------------------------------------------
@@ -254,7 +255,7 @@ def run(px, args):
     mm = mat["markers"]
     h0 = np.radians(mat["start_heading_deg"])
     fox = open_stream(not args.no_stream)
-    cam = open_camera(shutter_ms=getattr(args, "shutter_ms", None))
+    cam = open_camera(max_shutter_ms=getattr(args, "shutter_ms", SHUTTER_MS))
     if hasattr(cam, "capture_metadata"):         # the tests' fake cameras don't have it
         print(exposure_line(cam))
     det = make_detector()
@@ -472,8 +473,8 @@ def main():
                     help="Act 3: after the start check, pause so you can move these marker IDs")
     ap.add_argument("--no-gate", action="store_true",
                     help="trust every marker, even a moved one (Act 3 comparison; also for wheels-up tests)")
-    ap.add_argument("--shutter-ms", type=float, metavar="MS",
-                    help="fixed camera exposure time, e.g. 8 (default: automatic)")
+    ap.add_argument("--shutter-ms", type=float, metavar="MS", default=SHUTTER_MS,
+                    help=f"longest camera exposure allowed (default {SHUTTER_MS}; 0 = automatic)")
     ap.add_argument("--save-frames", action="store_true",
                     help="save the run's camera images to demo/runs/run-<time>-frames/")
     args = ap.parse_args()

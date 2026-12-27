@@ -170,9 +170,16 @@ def test_camera_shutter_setting(monkeypatch):
         def configure(self, _): pass
         def start(self): calls.append("start")
         def set_controls(self, c): calls.append(c)
+        def capture_metadata(self): return {"ExposureTime": auto_us}
 
     monkeypatch.setattr(pi_see_markers, "Picamera2", FakePicamera2)
     monkeypatch.setattr(pi_see_markers.time, "sleep", lambda _: None)
-    pi_see_markers.open_camera()
-    pi_see_markers.open_camera(shutter_ms=8)
-    assert calls == ["start", {"ExposureTime": 8000}, "start"]
+    auto_us = 30000                                       # dim room
+    pi_see_markers.open_camera()                          # no limit asked for
+    pi_see_markers.open_camera(max_shutter_ms=0)          # --shutter-ms 0
+    assert calls == ["start", "start"]
+    pi_see_markers.open_camera(max_shutter_ms=8)
+    assert calls[2:] == ["start", {"ExposureTime": 8000}]
+    auto_us = 900                                         # sunny: already short, leave it alone
+    pi_see_markers.open_camera(max_shutter_ms=8)
+    assert calls[4:] == ["start"]

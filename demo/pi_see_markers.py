@@ -24,15 +24,18 @@ F_PX = 1221                # placeholder: replace with the --calibrate result fo
 SIZE = (1296, 972)        # full field of view on the ov5647 (2x2 binned mode)
 
 
-def open_camera(size=SIZE, shutter_ms=None):
-    """shutter_ms: fixed exposure time. None = automatic, which can go up to about 33 ms in dim light.
-    Short = less blur while the car moves, but a noisier image. The gain stays automatic either way."""
+def open_camera(size=SIZE, max_shutter_ms=None):
+    """max_shutter_ms: the longest exposure allowed. None = no limit (automatic goes to about 30 ms in dim light).
+    Short = less blur while the car moves, but a noisier image. The gain stays automatic either way.
+    In bright light automatic is already shorter than the limit, so it's left alone (a fixed 8 ms could
+    turn a sunny mat white)."""
     cam = Picamera2()
     cam.configure(cam.create_video_configuration(main={"size": size, "format": "RGB888"}))
-    if shutter_ms:
-        cam.set_controls({"ExposureTime": int(shutter_ms * 1000)})     # microseconds
     cam.start()
     time.sleep(1.0)       # let exposure settle
+    if max_shutter_ms and cam.capture_metadata()["ExposureTime"] > max_shutter_ms * 1000:     # microseconds
+        cam.set_controls({"ExposureTime": int(max_shutter_ms * 1000)})
+        time.sleep(0.7)   # let the gain catch up
     return cam
 
 

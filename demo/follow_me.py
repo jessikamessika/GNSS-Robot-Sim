@@ -10,8 +10,11 @@ Walk slowly: the car does about 0.26 m/s.
 
 Each camera frame:
   1. measure the card: distance and bearing, like one distance-and-angle shot to a prism
+     (not found? look again at half size with a more sensitive setting, for dim or backlit cards)
   2. steer toward its bearing
   3. drive if it is farther than GO_M, wait if it is nearer than STOP_M. It never reverses (no rear sensor).
+
+When it loses the card it saves that image in demo/runs/run-follow-<time>-frames/, to see why.
 
 It stops and waits when the card is out of sight, or when something is closer than the ultrasonic
 limit. It quits after MAX_RUN_S, after LOST_QUIT_S without the card, on Ctrl+C, or if the camera
@@ -21,13 +24,14 @@ import argparse
 import csv
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from car_frame import to_car_frame
-from markers import make_detector, camera_matrix, measure
+from markers import DICT, make_detector, camera_matrix, measure
 from pi_drive import Watchdog, POWER, SHUTTER_MS, ULTRASONIC_STOP_CM, battery_volts, exposure_line
 from pi_see_markers import open_camera, SIDE_M, F_PX, SIZE
 
@@ -38,8 +42,10 @@ GO_M = 0.50              # card farther than this: drive. The gap stops it from 
 MAX_CARD_M = 2.0         # ignore a card farther than this
 STEER_GAIN = 1.0         # degrees of steering per degree of bearing [tune on the car]
 STEER_MAX_DEG = 30       # full lock, same as pi_drive.py
-LOST_S = 0.3             # card unseen this long: motors off (about 8 cm of driving)
-SEEN_FRAMES = 3          # card must be in this many frames in a row before the car moves
+LOST_S = 0.5             # card unseen this long: motors off (about 13 cm of driving)
+SEEN_FRAMES = 3          # card must be seen this many times...
+SEEN_S = 0.5             # ...within this long before the car moves
+MAX_LOST_IMAGES = 20     # images kept (in memory until the car has stopped) of the moments it lost the card
 LOST_QUIT_S = 20.0       # no card for this long: quit
 MAX_RUN_S = 60.0         # hard time limit
 
@@ -49,17 +55,19 @@ class Follower:
 
     def __init__(self):
         self.last_seen = None
-        self.streak = 0
+        self.sightings = deque()                 # times the card was seen in the last SEEN_S
         self.driving = False
         self.steer = 0.0
 
     def step(self, card, dist_cm, now):
         """card: the card's observation in the car frame, or None. dist_cm: ultrasonic (-1/-2 = no echo).
         Returns (state, power, steer_deg)."""
+        while self.sightings and now - self.sightings[0] > SEEN_S:
+            self.sightings.popleft()
         if card is not None and 0 < card["forward"] and card["range"] <= MAX_CARD_M:
-            self.streak += 1
+            self.sightings.append(now)
             self.last_seen = now
-            if self.driving or self.streak >= SEEN_FRAMES:     # already driving: keep steering on every sighting
+            if self.driving or len(self.sightings) >= SEEN_FRAMES:     # already driving: keep steering on every sighting
                 # bearing + = card on the left. Servo + = wheels right. So the sign flips.
                 self.steer = float(np.clip(-STEER_GAIN * card["bearing_deg"], -STEER_MAX_DEG, STEER_MAX_DEG))
                 self.driving = card["range"] > (STOP_M if self.driving else GO_M)
@@ -67,8 +75,6 @@ class Follower:
             else:
                 state = "checking"
         else:
-            self.streak = 0
-            card = None
             if self.last_seen is None or now - self.last_seen > LOST_S:
                 self.driving = False
                 state = "no card"
@@ -81,13 +87,43 @@ class Follower:
         return state, (POWER if self.driving else 0), self.steer
 
 
-def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None):
-    """The loop. Returns why it ended."""
-    det, K = make_detector(), camera_matrix(F_PX, SIZE[0], SIZE[1])
+class CardFinder:
+    """Finds the card in one image. A second look, only if the first finds nothing, for poor light.
+
+    The normal detector skips faint edges, so a dark or backlit card disappears. The second look averages
+    each 2x2 block of pixels (less noise, less blur) and accepts fainter edges.
+    """
+
+    def __init__(self, card_id):
+        self.card_id, self.second_looks = card_id, 0      # second_looks: sightings the first look had missed
+        self.det, self.K = make_detector(), camera_matrix(F_PX, SIZE[0], SIZE[1])
+        p = cv2.aruco.DetectorParameters()
+        p.adaptiveThreshConstant = 3             # default 7: how much darker than its surroundings an edge must be
+        p.minOtsuStdDev = 2.0                    # default 5: how much contrast the card must have inside
+        self.det_dim = cv2.aruco.ArucoDetector(DICT, p)
+        self.K_half = camera_matrix(F_PX / 2, SIZE[0] / 2, SIZE[1] / 2)
+
+    def find(self, gray):
+        """-> the card's observation in the car frame (the nearest, if there are two), or None."""
+        card = self._nearest(measure(gray, self.det, self.K, SIDE_M))
+        if card is None:
+            half = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            card = self._nearest(measure(half, self.det_dim, self.K_half, SIDE_M))
+            self.second_looks += card is not None
+        return card
+
+    def _nearest(self, seen):
+        cards = [to_car_frame(o, pan_left_deg=-PAN, tilt_down_deg=-TILT) for o in seen if o["id"] == self.card_id]
+        return min(cards, key=lambda o: o["range"]) if cards else None
+
+
+def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None, lost=None):
+    """The loop. Returns why it ended. lost: a list that gets (seconds, image) each time the card is lost."""
+    finder = CardFinder(card_id)
     brain, wd = Follower(), Watchdog(px)
     t0 = t_card = t_prev = time.time()
     power_now = frames = n_seen = 0
-    slowest_ms = 0.0
+    slowest_ms, was = 0.0, ""
     wd.start()
     try:
         while True:
@@ -101,10 +137,8 @@ def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None):
             frames += 1
             if now - t0 > max_s:
                 return f"time limit ({max_s:.0f} s)"
-            seen = [to_car_frame(o, pan_left_deg=-PAN, tilt_down_deg=-TILT)
-                    for o in measure(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), det, K, SIDE_M)
-                    if o["id"] == card_id]
-            card = min(seen, key=lambda o: o["range"]) if seen else None
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            card = finder.find(gray)
             t_card = now if card else t_card
             n_seen += card is not None
             if now - t_card > LOST_QUIT_S:
@@ -114,6 +148,9 @@ def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None):
             state, power, steer = brain.step(card, dist, now)
             if wd.tripped:                       # it can also fire while we measure: check again before driving
                 return wd.tripped
+            if state == "no card" and was not in ("", "no card") and lost is not None and len(lost) < MAX_LOST_IMAGES:
+                lost.append((now - t0, gray))
+            was = state
             if not dry_run:
                 px.set_dir_servo_angle(steer)
                 if power != power_now:
@@ -124,12 +161,13 @@ def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None):
                   f"ultrasonic {dist:4.0f} cm   ", end="", flush=True)
             if log:
                 log.writerow([round(now - t0, 3), state, round(rng, 3), round(brg, 1), round(steer, 1),
-                              power, round(dist, 1), round(loop_ms, 1)])
+                              power, round(dist, 1), round(loop_ms, 1), round(float(gray[::8, ::8].mean()))])
     finally:
         wd.disarm()
         px.stop()
         px.set_dir_servo_angle(0)
-        print(f"\ncard seen in {n_seen} of {frames} frames, slowest loop {slowest_ms:.0f} ms")
+        print(f"\ncard seen in {n_seen} of {frames} frames ({finder.second_looks} only on the second look), "
+              f"slowest loop {slowest_ms:.0f} ms")
 
 
 def main():
@@ -144,7 +182,7 @@ def main():
         if not run_checks(quick=True, use_imu=False):
             sys.exit("Preflight FAILED: fix the lines above (or --skip-doctor if you know why).")
     from picarx import Picarx
-    px, cam, reason = Picarx(), None, "Ctrl+C"
+    px, cam, reason, lost, path = Picarx(), None, "Ctrl+C", [], None
     try:
         px.set_dir_servo_angle(0)
         px.set_cam_pan_angle(PAN)
@@ -157,9 +195,9 @@ def main():
         path = runs / time.strftime("run-follow-%Y%m%d-%H%M%S.csv")      # run-* is already gitignored
         with open(path, "w", newline="") as f:
             log = csv.writer(f)
-            log.writerow(["t", "state", "card_m", "bearing_deg", "steer_deg", "power", "ultrasonic_cm", "loop_ms"])
+            log.writerow(["t", "state", "card_m", "bearing_deg", "steer_deg", "power", "ultrasonic_cm", "loop_ms", "brightness"])
             print(f"Hold card ID {args.id} facing the car." + ("  DRY RUN: motors stay off." if args.dry_run else ""))
-            reason = follow(px, cam, args.id, args.dry_run, log=log)
+            reason = follow(px, cam, args.id, args.dry_run, log=log, lost=lost)
     except KeyboardInterrupt:
         pass
     finally:
@@ -167,6 +205,12 @@ def main():
         if cam:
             cam.stop()
         print(f"STOP: {reason}")
+        if lost:                                 # the motors are off by now
+            folder = path.with_name(path.stem + "-frames")
+            folder.mkdir()
+            for t, gray in lost:
+                cv2.imwrite(str(folder / f"lost_{t:05.1f}s.jpg"), gray)
+            print(f"lost the card {len(lost)} times: images in demo/runs/{folder.name}")
 
 
 if __name__ == "__main__":

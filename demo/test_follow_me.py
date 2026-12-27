@@ -50,9 +50,30 @@ def test_stops_near_the_card_without_twitching():
 def test_lost_card_stops_after_the_limit_not_before():
     f = fm.Follower()
     settle(f, card(1.0))                                     # last seen at t = 0.10
-    assert f.step(None, -2, 0.30)[1] == fm.POWER
-    assert f.step(None, -2, 0.45)[:2] == ("no card", 0)
-    assert f.step(card(1.0), -2, 0.50)[1] == 0               # one frame isn't enough to start again
+    assert f.step(None, -2, 0.55)[1] == fm.POWER
+    assert f.step(None, -2, 0.65)[:2] == ("no card", 0)
+    assert f.step(card(1.0), -2, 0.70)[1] == 0               # one sighting isn't enough to start again
+
+
+def test_starts_on_three_sightings_even_with_gaps_but_not_on_old_ones():
+    f = fm.Follower()
+    powers = [f.step(c, -2, i * 0.05)[1] for i, c in enumerate([card(1.0), None, card(1.0), None, card(1.0)])]
+    assert powers == [0, 0, 0, 0, fm.POWER]
+    f = fm.Follower()
+    assert [f.step(card(1.0), -2, t)[1] for t in (0.0, 0.4, 0.8, 1.2)] == [0, 0, 0, 0]
+
+
+def test_second_look_finds_a_dim_card():
+    """A dark, noisy image of the card at 0.8 m: the normal detector misses it, the second look doesn't."""
+    w = World((0.8, 0.0))
+    gray = cv2.cvtColor(w.capture_array(), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    noise = cv2.GaussianBlur(np.random.default_rng(0).normal(0, 1, gray.shape).astype(np.float32), (0, 0), 0.8)
+    dim = np.clip(8 + 0.11 * gray + 6 * noise / noise.std(), 0, 255).astype(np.uint8)
+    finder = fm.CardFinder(7)
+    assert not any(o["id"] == 7 for o in fm.measure(dim, finder.det, finder.K, fm.SIDE_M))
+    found = finder.find(dim)
+    assert finder.second_looks == 1 and abs(found["range"] - 0.8) < 0.04 and abs(found["bearing_deg"]) < 2
+    assert fm.CardFinder(6).find(dim) is None
 
 
 def test_flickering_card_still_steers():
@@ -208,3 +229,16 @@ def test_main_limits_the_exposure_and_logs_the_run(monkeypatch, tmp_path, capsys
     assert asked == [{"max_shutter_ms": fm.SHUTTER_MS}] and fm.SHUTTER_MS <= 10
     assert "exposure 8.0 ms" in out and "of 40 frames" in out and "STOP: Ctrl+C" in out
     assert len(list((tmp_path / "runs").glob("run-follow-*.csv"))) == 1 and w.power == 0
+
+
+def test_saves_an_image_when_the_card_is_lost(monkeypatch):
+    w, lost = World((1.5, 0.0), frames=60), []
+    real, n = w.capture_array, [0]
+
+    def cover():
+        n[0] += 1
+        img = real()
+        return img if n[0] < 10 else np.full_like(img, 128)
+    w.capture_array = cover
+    drive(w, monkeypatch, lost=lost)
+    assert len(lost) == 1 and lost[0][1].shape == (fm.SIZE[1], fm.SIZE[0]) and w.power == 0

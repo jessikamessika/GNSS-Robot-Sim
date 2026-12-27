@@ -215,3 +215,64 @@ def test_no_password_needed_when_config_is_writable(tmp_path):
     popen("sudo chmod 777 /no/such/file")
     popen("sudo reboot")
     assert ran == ["true", "true", "sudo chmod 777 /no/such/file", "sudo reboot"]
+
+
+# ---- Heartbeat stop (Dec 26) ----
+CAR = "import time\ntry:\n    time.sleep(30)\nexcept KeyboardInterrupt:\n    print('px.stop()')\n"
+
+
+def beat_for(job, client, seconds):
+    t_end = time.time() + seconds
+    while time.time() < t_end:
+        job.beat(client)
+        time.sleep(0.1)
+
+
+def test_lost_link_stops_the_car_cleanly():
+    job = fake(CAR)
+    job.start("drive", client="phone")
+    beat_for(job, "phone", 1.5)
+    assert job.running()                         # longer than LINK_LOST_S, but the phone is there
+    t0 = time.time()
+    wait_done(job)
+    took = time.time() - t0
+    lines = job.state()["lines"]
+    assert remote.LINK_LOST_S - 0.2 < took < remote.LINK_LOST_S + 0.5
+    assert any("LINK LOST" in ln for ln in lines) and "px.stop()" in lines
+
+
+def test_another_page_cannot_keep_the_car_going():
+    job = fake(CAR)
+    job.start("drive", client="phone")
+    beat_for(job, "mac", remote.LINK_LOST_S + 0.7)
+    assert not job.running()
+
+
+def test_link_back_does_not_restart_the_car():
+    job = fake(CAR)
+    job.start("drive", client="phone")
+    wait_done(job)
+    beat_for(job, "phone", 0.5)
+    assert not job.running()
+
+
+def test_jobs_that_do_not_drive_need_no_heartbeat():
+    job = fake(CAR)
+    job.start("doctor", client="phone")
+    time.sleep(remote.LINK_LOST_S + 0.5)
+    assert job.running()
+    job.stop()
+
+
+def test_old_page_without_heartbeat_cannot_drive(server):
+    base, job, _ = server
+    code, body = call(base + "/api/run", {"key": "drive"})
+    assert code == 409 and b"Reload" in body and job.proc is None
+    assert call(base + "/api/beat", {"client": "x"})[0] == 200
+
+
+def test_every_driving_button_is_covered():
+    """Any button that runs a script which drives must be in DRIVES, or it has no link check."""
+    drivers = {k for k, (_, (_, argv)) in remote.ACTIONS.items()
+               if argv and argv[0] == "demo/pi_drive.py"}
+    assert drivers == remote.DRIVES

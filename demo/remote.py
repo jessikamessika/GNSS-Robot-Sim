@@ -12,6 +12,10 @@ Open on the phone (phone hotspot ON before the car boots):
   http://picarx.local:8080    or    http://<Pi IP>:8080   (hostname -I on the Pi, or the hotspot's device list)
 
 Only one script runs at a time (they share the camera and motors). Python standard library only.
+
+Heartbeat stop: the page that started a drive keeps telling the Pi "I'm still here". If the Pi hears
+nothing for LINK_LOST_S, it stops the car (same clean stop as the red button). Locking the phone or
+switching to another app counts as a lost link too, because then nobody can reach STOP.
 """
 import argparse
 import json
@@ -34,6 +38,7 @@ PORT = 8080
 MAX_LINES = 300          # lines of output the page keeps
 CLOCK_FIX_S = 120        # Pi clock this far from the phone's = set it from the phone (e.g. no internet time yet)
 SIGINT_WAIT_S = 3.0      # STOP: wait this long after Ctrl+C before force-killing
+LINK_LOST_S = 1.0        # drives only: this long without a heartbeat from the phone = stop the car
 HW_DEVICES = ("/dev/gpiochip", "/dev/video", "/dev/media")   # motors/servos (lgpio) and camera
 
 # Small jobs that aren't scripts in demo/. Run inside the child shim below.
@@ -65,6 +70,7 @@ ACTIONS = {
     "free":        ("Free the car (stop other scripts)", ("free", [])),
 }
 MAIN = ["doctor", "drive", "drive_stop", "drive_nomat"]
+DRIVES = {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox"}   # these need the heartbeat
 MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
         "free", "git_pull", "reboot", "poweroff"]
 CONFIRM = {"free", "git_pull", "reboot", "poweroff"}
@@ -207,11 +213,14 @@ class Job:
         self.overwrite = False
         self.exit = None
         self.started = None
+        self.client = None          # the page whose heartbeat this drive depends on (None = no check)
+        self.last_beat = 0.0        # time.monotonic(), so setting the Pi's clock can't fake a lost link
+        self.stop_lock = threading.Lock()
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self, key):
+    def start(self, key, client=None):
         if ACTIONS[key][1][0] == "free":
             return self._free(key)
         with self.lock:
@@ -232,7 +241,28 @@ class Job:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=True)      # own process group (STOP hits the whole job), no terminal
             threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+            self.client = client if key in DRIVES else None
+            if self.client:
+                self.last_beat = time.monotonic()
+                threading.Thread(target=self._watch_link, args=(self.proc,), daemon=True).start()
             return True, f"started: {label}"
+
+    def beat(self, client):
+        """Heartbeat from a page. Only the page that started the drive counts: a second page left
+        open on the Mac must not keep the car going after the phone is gone."""
+        if client and client == self.client:
+            self.last_beat = time.monotonic()
+
+    def _watch_link(self, proc):
+        """Runs beside each drive: stop the car once if the phone goes quiet. Never restarts it."""
+        while proc.poll() is None:
+            quiet = time.monotonic() - self.last_beat
+            if quiet > LINK_LOST_S:
+                with self.lock:
+                    self.lines.append(f"LINK LOST: no phone heartbeat for {quiet:.1f} s. Stopping the car.")
+                self.stop(self.motors_off_fn)
+                return
+            time.sleep(0.05)
 
     def _free(self, key):
         if self.running():
@@ -287,7 +317,12 @@ class Job:
             return True, "sent"
 
     def stop(self, motors_off=None):
-        """Ctrl+C the job (its own finally: px.stop() runs). Force-kill if it ignores it, then motors off."""
+        """Ctrl+C the job (its own finally: px.stop() runs). Force-kill if it ignores it, then motors off.
+        One stop at a time: a second Ctrl+C could interrupt the script while it is stopping the motors."""
+        with self.stop_lock:
+            return self._stop(motors_off)
+
+    def _stop(self, motors_off):
         proc = self.proc
         if proc is None or proc.poll() is not None:
             if motors_off:
@@ -360,8 +395,13 @@ details summary{font-size:16px;padding:10px 0;color:#bbb}</style></head><body>
 <button id="stop" onclick="stopJob()">STOP</button>
 <script>
 const CONFIRM=%CONFIRM%;let busy=false,lastLen=-1;
+const ME=Math.random().toString(36).slice(2)+Date.now().toString(36);
+// Heartbeat: one request at a time, given up after 250 ms so a lost packet can't block the next one.
+async function beat(){if(!document.hidden){const c=new AbortController(),t=setTimeout(()=>c.abort(),250);
+try{await fetch('/api/beat',{method:'POST',body:JSON.stringify({client:ME}),signal:c.signal})}catch(e){}clearTimeout(t)}
+setTimeout(beat,150)}
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
-async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k});note(r.msg)}
+async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k,client:ME});note(r.msg)}
 async function stopJob(){note('stopping...');const r=await post('/api/stop');note(r.msg)}
 async function send(){const t=document.getElementById('txt');const r=await post('/api/input',{text:t.value});t.value='';note(r.msg)}
 let noteT=0;function note(m){document.getElementById('st').textContent=m;noteT=Date.now()}
@@ -371,7 +411,7 @@ if(txt.length!==lastLen||log.textContent!==txt){log.textContent=txt;lastLen=txt.
 busy=s.running;document.querySelectorAll('button.job').forEach(b=>b.disabled=busy);
 if(Date.now()-noteT>4000)document.getElementById('st').textContent=s.running?('running: '+s.label):(s.label?('idle (last: '+s.label+', exit '+s.exit+')'):'idle')
 }catch(e){document.getElementById('st').textContent='no connection to the car'}setTimeout(poll,700)}
-post('/api/clock',{epoch_s:Date.now()/1000}).then(r=>note(r.msg)).catch(()=>{});poll();
+post('/api/clock',{epoch_s:Date.now()/1000}).then(r=>note(r.msg)).catch(()=>{});poll();beat();
 </script></body></html>"""
 
 
@@ -419,8 +459,14 @@ def make_handler(job, motors_off_fn=motors_off, clock_fn=set_clock):
                 key = body.get("key")
                 if key not in ACTIONS:
                     return self._send(400, {"msg": f"unknown action {key!r}"})
-                ok, msg = job.start(key)
+                client = str(body.get("client") or "")[:64]
+                if key in DRIVES and not client:      # page opened before the heartbeat existed
+                    return self._send(409, {"msg": "Reload this page first (it has no heartbeat)"})
+                ok, msg = job.start(key, client)
                 return self._send(200 if ok else 409, {"msg": msg})
+            if self.path == "/api/beat":
+                job.beat(str(body.get("client") or "")[:64])
+                return self._send(200, {})
             if self.path == "/api/stop":
                 return self._send(200, {"msg": job.stop(motors_off_fn)})
             if self.path == "/api/input":

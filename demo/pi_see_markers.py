@@ -24,9 +24,13 @@ F_PX = 1221                # placeholder: replace with the --calibrate result fo
 SIZE = (1296, 972)        # full field of view on the ov5647 (2x2 binned mode)
 
 
-def open_camera(size=SIZE):
+def open_camera(size=SIZE, shutter_ms=None):
+    """shutter_ms: fixed exposure time. None = automatic, which can go up to about 33 ms in dim light.
+    Short = less blur while the car moves, but a noisier image. The gain stays automatic either way."""
     cam = Picamera2()
     cam.configure(cam.create_video_configuration(main={"size": size, "format": "RGB888"}))
+    if shutter_ms:
+        cam.set_controls({"ExposureTime": int(shutter_ms * 1000)})     # microseconds
     cam.start()
     time.sleep(1.0)       # let exposure settle
     return cam

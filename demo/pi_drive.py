@@ -10,6 +10,8 @@
   python3 demo/pi_drive.py --mode stop --cover 1 2   Act 2 "tunnel": localize, then pause while you cover markers 1+2
   python3 demo/pi_drive.py --mode stop --spoof 1     Act 3: localize, then pause while you move marker 1
   python3 demo/pi_drive.py --mode stop --spoof 1 --no-gate   the same, but trusting every marker (the "before")
+  python3 demo/pi_drive.py --mode stop --shutter-ms 8   short camera exposure: less blur while driving
+  python3 demo/pi_drive.py --mode stop --save-frames    keep the camera images of the run, to see why a marker was missed
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
 
@@ -70,6 +72,7 @@ IMU_STALE_S = 0.25       # gyro silent this long = heading can't be trusted = st
 START_CHECK_S = 1.0      # start check: look this long before the motors turn on (Dec 22: "localize before you move")
 START_POS_M = 0.10       # ...markers must put the camera within this of mat.json "start" [My read: tune]
 START_HEADING_DEG = 15   # ...and the car within this of "start_heading_deg" [My read: tune]
+MAX_SAVED_FRAMES = 150   # --save-frames: kept in memory until the car has stopped (about 190 MB, 5 s at 30 Hz)
 SLOW_LOOP_MS = 200       # count loop passes slower than this (each one = 5 cm driven blind at 0.26 m/s)
 # --------------------------------------------------------------------------------------------
 
@@ -196,6 +199,22 @@ def start_check(cam, det, K, mm, start_xy, h0, seconds=None):
     return check_start_pose(best, mm, start_xy, h0)
 
 
+def exposure_line(cam):
+    """Exposure time and gain the camera is using right now. Only call it while the car is still: it waits
+    for a frame."""
+    md = cam.capture_metadata()
+    ms = md["ExposureTime"] / 1000
+    return f"camera: exposure {ms:.1f} ms, gain {md['AnalogueGain']:.1f} (the car moves {ms * SPEED_MPS:.1f} mm per exposure)"
+
+
+def save_frames(folder, frames):
+    """frames: [(estimated x, gray image, marker IDs seen)] -> one JPEG each, named by order, x and IDs."""
+    folder.mkdir()
+    for n, (x, gray, ids) in enumerate(frames):
+        cv2.imwrite(str(folder / f"{n:03d}_x{x*100:.0f}cm_ids-{'-'.join(map(str, ids)) or 'none'}.jpg"), gray)
+    print(f"saved {len(frames)} camera images to {folder.name}")
+
+
 def battery_volts():
     """Battery voltage from the Robot HAT: ADC A4 behind a 20k/10k divider, so x3 (SunFounder
     Robot HAT V4 docs). Speed per motor power drops as the battery drains. None if unreadable."""
@@ -235,7 +254,9 @@ def run(px, args):
     mm = mat["markers"]
     h0 = np.radians(mat["start_heading_deg"])
     fox = open_stream(not args.no_stream)
-    cam = open_camera()
+    cam = open_camera(shutter_ms=getattr(args, "shutter_ms", None))
+    if hasattr(cam, "capture_metadata"):         # the tests' fake cameras don't have it
+        print(exposure_line(cam))
     det = make_detector()
     K = camera_matrix(F_PX, SIZE[0], SIZE[1])
     if not args.no_start_check:
@@ -288,6 +309,8 @@ def run(px, args):
     lane_y = mat["start"][1]                    # drive along the start line's y
     sonar_ok = sonar_n = slow = 0
     spoof_seen = spoof_used = 0                 # Act 3: how often was the moved marker seen, and trusted?
+    sightings = dict.fromkeys(sorted(mm), 0)     # frames in which each marker was seen
+    kept = [] if getattr(args, "save_frames", False) else None
     covered_seen, last_fix_x = 0, None          # Act 2: did a covered marker leak through? where was the last fix?
     loop_ms_max = 0.0
     wd = Watchdog(px)
@@ -319,6 +342,10 @@ def run(px, args):
 
             # 2. markers in the car's frame; two in view = backsight for heading
             seen = [to_car_frame(o) for o in measure(gray, det, K, SIDE_M) if o["id"] in mm]
+            for i in {o["id"] for o in seen}:
+                sightings[i] += 1
+            if kept is not None and len(kept) < MAX_SAVED_FRAMES:
+                kept.append((float(kf.x[0]), gray, sorted(o["id"] for o in seen)))
             #    but first the gate: a moved marker must not touch the heading or the position
             sigma_angle = float(np.hypot(1.0, np.degrees(np.sqrt(var))))   # 1 deg bearing + heading doubt
             trusted, news = gate.screen(kf, seen, h, sigma_angle)
@@ -411,6 +438,9 @@ def run(px, args):
               f"gyro {head.hz:.0f} Hz   log {log_path.name}")
         print(f"health: slowest loop {loop_ms_max:.0f} ms, {slow} passes over {SLOW_LOOP_MS} ms, "
               f"ultrasonic echoes {sonar_ok}/{sonar_n}, CPU {cpu_temp_c()} C")
+        print(f"markers seen, in {frames} frames: " + ", ".join(f"ID {i} x{n}" for i, n in sightings.items()))
+        if kept:
+            save_frames(log_path.with_name(log_path.stem + "-frames"), kept)
         if last_fix_x is not None:
             print(f"last marker fix at x {last_fix_x:.2f} m, then {kf.x[0] - last_fix_x:.2f} m blind (estimate)")
         if covered:
@@ -442,6 +472,10 @@ def main():
                     help="Act 3: after the start check, pause so you can move these marker IDs")
     ap.add_argument("--no-gate", action="store_true",
                     help="trust every marker, even a moved one (Act 3 comparison; also for wheels-up tests)")
+    ap.add_argument("--shutter-ms", type=float, metavar="MS",
+                    help="fixed camera exposure time, e.g. 8 (default: automatic)")
+    ap.add_argument("--save-frames", action="store_true",
+                    help="save the run's camera images to demo/runs/run-<time>-frames/")
     args = ap.parse_args()
 
     if not args.skip_doctor:

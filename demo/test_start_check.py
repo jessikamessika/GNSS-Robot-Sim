@@ -78,7 +78,7 @@ def test_run_refuses_to_drive_when_not_localized(monkeypatch):
             self.driven = True
 
     cam, px = BlankCam(), Car()
-    monkeypatch.setattr(pi_drive, "open_camera", lambda: cam)
+    monkeypatch.setattr(pi_drive, "open_camera", lambda **_: cam)
     monkeypatch.setattr(pi_drive, "START_CHECK_S", 0.1)
     args = types.SimpleNamespace(no_stream=True, no_imu=True, no_start_check=False, mode="turn")
     pi_drive.run(px, args)

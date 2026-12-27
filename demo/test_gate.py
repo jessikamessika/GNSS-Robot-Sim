@@ -99,7 +99,7 @@ def test_start_check_refuses_a_marker_moved_before_the_run():
 def drive(monkeypatch, tmp_path):
     speed = 1.0
 
-    def go(moved, no_gate=False):
+    def go(moved, no_gate=False, save_frames=False):
         car = types.SimpleNamespace(x=MAT["start"][0], v=0.0, t=time.time(), moved=False)
 
         def step():
@@ -125,13 +125,13 @@ def drive(monkeypatch, tmp_path):
             car.moved, car.t = True, time.time()
             return ""
 
-        for name, fake in {"open_camera": Cam, "make_detector": lambda: None, "measure": measure,
+        for name, fake in {"open_camera": lambda **_: Cam(), "make_detector": lambda: None, "measure": measure,
                            "to_car_frame": lambda o: o, "battery_volts": lambda: 8.0, "SPEED_MPS": speed,
                            "START_CHECK_S": 0.05, "__file__": str(tmp_path / "pi_drive.py")}.items():
             monkeypatch.setattr(pi_drive, name, fake)
         monkeypatch.setattr("builtins.input", press_enter)
         pi_drive.run(Car(), types.SimpleNamespace(no_stream=True, no_imu=True, no_start_check=False, mode="stop",
-                                                  spoof=list(moved), no_gate=no_gate))
+                                                  spoof=list(moved), no_gate=no_gate, save_frames=save_frames))
         return car.x
     return go
 
@@ -152,3 +152,27 @@ def test_run_moved_marker_2_with_gate_stops_in_time(drive, capsys):
 def test_run_two_moved_markers_stops_the_car(drive, capsys):
     assert drive({1: (-0.13, 0), 2: (0.15, 0)}) < RED
     assert "can't tell which is wrong" in capsys.readouterr().out
+
+
+def test_run_counts_sightings_and_saves_frames(drive, capsys, tmp_path):
+    drive({}, save_frames=True)
+    assert "ID 2 x0" not in capsys.readouterr().out
+    folder, = (tmp_path / "runs").glob("run-*-frames")
+    assert any("ids-2" in f.name for f in folder.iterdir())
+
+
+def test_camera_shutter_setting(monkeypatch):
+    import pi_see_markers
+    calls = []
+
+    class FakePicamera2:
+        def create_video_configuration(self, **_): return {}
+        def configure(self, _): pass
+        def start(self): calls.append("start")
+        def set_controls(self, c): calls.append(c)
+
+    monkeypatch.setattr(pi_see_markers, "Picamera2", FakePicamera2)
+    monkeypatch.setattr(pi_see_markers.time, "sleep", lambda _: None)
+    pi_see_markers.open_camera()
+    pi_see_markers.open_camera(shutter_ms=8)
+    assert calls == ["start", {"ExposureTime": 8000}, "start"]

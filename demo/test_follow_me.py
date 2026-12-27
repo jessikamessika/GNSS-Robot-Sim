@@ -218,7 +218,7 @@ def test_watchdog_during_a_measurement_keeps_the_motors_off(monkeypatch):
 def test_main_limits_the_exposure_and_logs_the_run(monkeypatch, tmp_path, capsys):
     w = World((1.0, 0.0), frames=40)
     w.set_cam_pan_angle = w.set_cam_tilt_angle = lambda a: None
-    w.capture_metadata = lambda: {"ExposureTime": 8000, "AnalogueGain": 4.0}
+    w.capture_metadata = lambda: {"ExposureTime": 4000, "AnalogueGain": 4.0}
     asked = []
     monkeypatch.setitem(sys.modules, "picarx", types.SimpleNamespace(Picarx=lambda: w))
     monkeypatch.setattr(fm, "open_camera", lambda **kw: asked.append(kw) or w)
@@ -226,9 +226,21 @@ def test_main_limits_the_exposure_and_logs_the_run(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(sys, "argv", ["follow_me.py", "--skip-doctor"])
     fm.main()
     out = capsys.readouterr().out
-    assert asked == [{"max_shutter_ms": fm.SHUTTER_MS}] and fm.SHUTTER_MS <= 10
-    assert "exposure 8.0 ms" in out and "of 40 frames" in out and "STOP: Ctrl+C" in out
+    assert asked == [{"max_shutter_ms": fm.SHUTTER_MS}] and fm.SHUTTER_MS <= 4
+    assert "exposure 4.0 ms" in out and "of 40 frames" in out and "STOP: Ctrl+C" in out
     assert len(list((tmp_path / "runs").glob("run-follow-*.csv"))) == 1 and w.power == 0
+
+
+def test_finds_a_card_moving_as_fast_as_the_one_it_lost():
+    """Dec 26: a real lost image had the card smeared by about 45 px at 8 ms. At SHUTTER_MS it smears less."""
+    w = World((0.4, 0.0))
+    gray = cv2.cvtColor(w.capture_array(), cv2.COLOR_BGR2GRAY).astype(np.float32)
+
+    def smeared(ms):
+        n = round(45 * ms / 8)
+        return cv2.filter2D(gray * ms / 8, -1, np.ones((n, 1), np.float32) / n).astype(np.uint8)
+    assert fm.CardFinder(7).find(smeared(8)) is None
+    assert fm.CardFinder(7).find(smeared(fm.SHUTTER_MS)) is not None
 
 
 def test_saves_an_image_when_the_card_is_lost(monkeypatch):

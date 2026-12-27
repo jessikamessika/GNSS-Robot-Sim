@@ -32,7 +32,7 @@ import numpy as np
 
 from car_frame import to_car_frame
 from markers import DICT, make_detector, camera_matrix, measure
-from pi_drive import Watchdog, POWER, SHUTTER_MS, ULTRASONIC_STOP_CM, battery_volts, exposure_line
+from pi_drive import Watchdog, POWER, ULTRASONIC_STOP_CM, battery_volts, exposure_line
 from pi_see_markers import open_camera, SIDE_M, F_PX, SIZE
 
 CARD_ID = 7
@@ -42,10 +42,11 @@ GO_M = 0.50              # card farther than this: drive. The gap stops it from 
 MAX_CARD_M = 2.0         # ignore a card farther than this
 STEER_GAIN = 1.0         # degrees of steering per degree of bearing [tune on the car]
 STEER_MAX_DEG = 30       # full lock, same as pi_drive.py
-LOST_S = 0.5             # card unseen this long: motors off (about 13 cm of driving)
+LOST_S = 0.5             # card unseen this long: motors off (Dec 26, 1 run: rolled 24 cm after the card was hidden)
 SEEN_FRAMES = 3          # card must be seen this many times...
 SEEN_S = 0.5             # ...within this long before the car moves
 MAX_LOST_IMAGES = 20     # images kept (in memory until the car has stopped) of the moments it lost the card
+SHUTTER_MS = 4           # longest camera exposure. Half of pi_drive.py's 8: a hand-held card smears more than the mat
 LOST_QUIT_S = 20.0       # no card for this long: quit
 MAX_RUN_S = 60.0         # hard time limit
 
@@ -188,7 +189,7 @@ def main():
         px.set_cam_pan_angle(PAN)
         px.set_cam_tilt_angle(TILT)
         print(f"battery {battery_volts()} V")
-        cam = open_camera(max_shutter_ms=SHUTTER_MS)      # short exposure: at 30 ms the moving car missed most markers
+        cam = open_camera(max_shutter_ms=SHUTTER_MS)
         print(exposure_line(cam))
         runs = Path(__file__).parent / "runs"
         runs.mkdir(exist_ok=True)

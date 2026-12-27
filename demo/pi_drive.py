@@ -8,6 +8,8 @@
   python3 demo/pi_drive.py --skip-doctor    skip the quick preflight (doctor.py --quick)
   python3 demo/pi_drive.py --no-start-check  drive even if the markers don't put the car in the start box
   python3 demo/pi_drive.py --mode stop --cover 1 2   Act 2 "tunnel": localize, then pause while you cover markers 1+2
+  python3 demo/pi_drive.py --mode stop --spoof 1     Act 3: localize, then pause while you move marker 1
+  python3 demo/pi_drive.py --mode stop --spoof 1 --no-gate   the same, but trusting every marker (the "before")
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
 
@@ -17,8 +19,9 @@ and each CSV row logs loop_ms, imu_age_ms and cpu_c so a stop can be explained a
 
 What happens each camera frame (the gyro runs on its own at ~100 Hz in a background thread):
   1. position predict: calibrated speed + IMU heading          (heading.predict_drive)
-  2. markers -> car frame -> two-marker backsight for heading   (heading_from_two_markers)
-  3. marker fixes -> position update                            (landmarks.fuse_markers)
+  2. markers -> car frame -> drop any that moved                (gate.MarkerGate)
+     -> two-marker backsight for heading                        (heading_from_two_markers)
+  3. trusted marker fixes -> position update                    (landmarks.fuse_markers)
   4. decide: keep driving, turn onto Larkin, or stop            (safety.safety_radius / must_stop)
 """
 import argparse
@@ -33,6 +36,7 @@ import cv2
 import numpy as np
 
 from car_frame import load_mat, to_car_frame, best_pair, PAN_SETTING, TILT_SETTING
+from gate import MarkerGate, spacing_error, SPACING_TOL_M
 from heading import HeadingTracker, heading_from_two_markers, predict_drive, wrap_angle
 from landmarks import fuse_markers, landmark_fix
 from markers import make_detector, camera_matrix, measure
@@ -159,7 +163,14 @@ def check_start_pose(seen, mm, start_xy, h0, pos_tol=None, heading_tol_deg=None)
     if len(ids) < 2:
         return False, (f"NOT LOCALIZED: sees markers {ids or 'none'}, needs 2. Car in the start box, "
                        "facing along the mat? Camera at the mat pose? Mat flat, no glare?")
+    if len(set(ids)) < len(ids):
+        return False, f"MARKERS DISAGREE: sees {ids}, the same marker twice. One is a copy: take it away."
     a, b = best_pair(seen)
+    if spacing_error(a, b, mm) > SPACING_TOL_M:
+        got = np.hypot(a["forward"] - b["forward"], a["left"] - b["left"])
+        want = np.linalg.norm(np.subtract(mm[a["id"]], mm[b["id"]]))
+        return False, (f"MARKERS DISAGREE: {a['id']} and {b['id']} are {got*100:.0f} cm apart, the map says "
+                       f"{want*100:.0f} cm. One has been moved. Put it back.")
     h = float(heading_from_two_markers(a, b, mm[a["id"]], mm[b["id"]]))
     dh = float(np.degrees(wrap_angle(h - h0)))
     if abs(dh) > heading_tol_deg:
@@ -241,11 +252,19 @@ def run(px, args):
         # dropping at a tunnel entrance. The start check needs markers 0 + 1, so cover after it.
         input(f"Localized. Cover marker(s) {sorted(covered)} with paper now (don't bump the car), "
               "then press Enter...")
+    spoofed = set(getattr(args, "spoof", None) or [])
+    if spoofed:
+        # Act 3: the start check would catch a marker moved before this point, so move it after.
+        input(f"Localized. Move marker(s) {sorted(spoofed)} now (cover the printed one, don't bump the car), "
+              "then press Enter...")
     if fox:
         # The server only lives while this script runs, so connect Foxglove BEFORE the car drives.
         input("Connect Foxglove to ws://picarx.local:8765 now, then press Enter (car must sit still)...")
     head = make_heading(not args.no_imu, h0)
     kf = KalmanFilter(mat["start"], np.eye(2) * P0_M ** 2)
+    gate = MarkerGate(mm, F_PX, SIDE_M, enabled=not getattr(args, "no_gate", False))
+    if not gate.enabled:
+        print("NO GATE: every marker is trusted, even a moved one.")
     zone = mat["red_zone"]                      # the printed red polygon (Larkin turn passes south of it)
     turn_half_width = (mat["turn_zone_x"][1] - mat["turn_zone_x"][0]) / 2
     v = battery_volts()
@@ -263,11 +282,12 @@ def run(px, args):
     log_path = runs / time.strftime("run-%Y%m%d-%H%M%S.csv")
     log = csv.writer(open(log_path, "w", newline=""))
     log.writerow(["t", "phase", "x", "y", "buffer_m", "heading_deg", "heading_sigma_deg",
-                  "n_seen", "used", "backsight", "ultrasonic_cm", "loop_ms", "imu_age_ms", "cpu_c"])
+                  "n_seen", "used", "backsight", "ultrasonic_cm", "loop_ms", "imu_age_ms", "cpu_c", "nis", "rejected"])
 
     phase, reason, h_turn0, t_turn0, frames = "straight", "", None, None, 0
     lane_y = mat["start"][1]                    # drive along the start line's y
     sonar_ok = sonar_n = slow = 0
+    spoof_seen = spoof_used = 0                 # Act 3: how often was the moved marker seen, and trusted?
     covered_seen, last_fix_x = 0, None          # Act 2: did a covered marker leak through? where was the last fix?
     loop_ms_max = 0.0
     wd = Watchdog(px)
@@ -299,17 +319,26 @@ def run(px, args):
 
             # 2. markers in the car's frame; two in view = backsight for heading
             seen = [to_car_frame(o) for o in measure(gray, det, K, SIDE_M) if o["id"] in mm]
-            pair, z = best_pair(seen), None
+            #    but first the gate: a moved marker must not touch the heading or the position
+            sigma_angle = float(np.hypot(1.0, np.degrees(np.sqrt(var))))   # 1 deg bearing + heading doubt
+            trusted, news = gate.screen(kf, seen, h, sigma_angle)
+            for msg in news:
+                print(f"\n{msg}", flush=True)
+            pair, z = best_pair(trusted), None
             if pair:
                 a, b = pair
                 z = heading_from_two_markers(a, b, mm[a["id"]], mm[b["id"]])
-                head.backsight(z, np.radians(BACKSIGHT_DEG) ** 2)
-                h, var = head.snapshot()
+                r_var = np.radians(BACKSIGHT_DEG) ** 2
+                if gate.backsight_ok(z, h, var, r_var):
+                    head.backsight(z, r_var)
+                    h, var = head.snapshot()
 
-            # 3. position update from each marker
+            # 3. position update from each trusted marker
             sigma_angle = float(np.hypot(1.0, np.degrees(np.sqrt(var))))   # 1 deg bearing + heading doubt
-            used = fuse_markers(kf, seen, mm, h, F_PX, SIDE_M, sigma_angle_deg=sigma_angle)
+            used = fuse_markers(kf, trusted, mm, h, F_PX, SIDE_M, sigma_angle_deg=sigma_angle)
             covered_seen += sum(o["id"] in covered for o in seen)
+            spoof_seen += sum(o["id"] in spoofed for o in seen)
+            spoof_used += sum(i in spoofed for i in used)
             if used:
                 last_fix_x = float(kf.x[0])
 
@@ -326,6 +355,10 @@ def run(px, args):
                 phase, reason = "stopped", f"imu stale: no gyro reading for {imu_age*1000:.0f} ms ({head.error or 'no error text'})"
             elif 0 < dist < ULTRASONIC_STOP_CM:
                 phase, reason = "stopped", f"ultrasonic {dist:.0f} cm"
+            elif len(gate.distrusted) >= 2:
+                # one odd marker = the marker moved. Two = maybe it's the car that's wrong.
+                phase, reason = "stopped", (f"markers {sorted(gate.distrusted)} both disagree with the car: "
+                                            "can't tell which is wrong")
             elif not on_mat:
                 phase, reason = "stopped", "estimate left the mat"
             elif must_stop(kf.x, kf.P, zone, K_SIGMA)[0]:
@@ -354,7 +387,9 @@ def run(px, args):
             row = [round(now - t0, 3), phase, round(kf.x[0], 4), round(kf.x[1], 4), round(buffer, 4),
                    round(float(np.degrees(h)), 2), round(float(np.degrees(np.sqrt(var))), 2),
                    len(seen), " ".join(map(str, used)), "" if z is None else round(float(np.degrees(z)), 2),
-                   round(dist, 1), round(loop_ms, 1), round(imu_age * 1000, 1), cpu_temp_c()]
+                   round(dist, 1), round(loop_ms, 1), round(imu_age * 1000, 1), cpu_temp_c(),
+                   " ".join(f"{i}:{n:.1f}" for i, n in gate.last_nis.items()),
+                   " ".join(map(str, sorted(gate.distrusted)))]
             log.writerow(row)
             print(f"\r{phase:8s} x {kf.x[0]:.2f} y {kf.x[1]:.2f}  buffer {buffer*100:4.1f} cm  "
                   f"heading {np.degrees(h):+6.1f}±{np.degrees(np.sqrt(var)):.1f}  markers {used}   ",
@@ -363,7 +398,7 @@ def run(px, args):
                 fox.log("/car", {"t": now, "phase": phase, "x": float(kf.x[0]), "y": float(kf.x[1]),
                                  "buffer_m": float(buffer), "heading_deg": float(np.degrees(h)),
                                  "heading_sigma_deg": float(np.degrees(np.sqrt(var))),
-                                 "used": used, "n_seen": len(seen)})
+                                 "used": used, "n_seen": len(seen), "rejected": sorted(gate.distrusted)})
     finally:
         wd.disarm()
         px.stop()
@@ -381,6 +416,11 @@ def run(px, args):
         if covered:
             print(f"covered {sorted(covered)}: seen {covered_seen} times"
                   + ("  -> paper slipped or too thin: DON'T COUNT this run" if covered_seen else "  (good)"))
+        for i, why in sorted(gate.distrusted.items()):
+            print(f"rejected marker {i}: {why}")
+        if spoofed:
+            print(f"moved {sorted(spoofed)}: seen {spoof_seen} times, trusted {spoof_used} times"
+                  + ("  -> never seen: DON'T COUNT this run" if not spoof_seen else ""))
         if fox:
             try:
                 input("Foxglove still connected: look at the plots, then press Enter to close the stream...")
@@ -398,6 +438,10 @@ def main():
     ap.add_argument("--no-start-check", action="store_true", help="drive even if not localized in the start box")
     ap.add_argument("--cover", type=int, nargs="+", metavar="ID",
                     help="Act 2: after the start check, pause so you can cover these marker IDs")
+    ap.add_argument("--spoof", type=int, nargs="+", metavar="ID",
+                    help="Act 3: after the start check, pause so you can move these marker IDs")
+    ap.add_argument("--no-gate", action="store_true",
+                    help="trust every marker, even a moved one (Act 3 comparison; also for wheels-up tests)")
     args = ap.parse_args()
 
     if not args.skip_doctor:

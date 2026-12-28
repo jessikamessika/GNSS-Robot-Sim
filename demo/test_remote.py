@@ -264,6 +264,27 @@ def test_jobs_that_do_not_drive_need_no_heartbeat():
     job.stop()
 
 
+def test_only_follow_me_keeps_going_without_the_phone():
+    """The phone shows the marker instead of the page. STOP must still work when the page is back."""
+    assert remote.NO_HEARTBEAT == {"follow"}
+    job = fake(CAR)
+    job.start("follow", client="phone")
+    time.sleep(remote.LINK_LOST_S + 0.7)
+    assert job.running() and not any("LINK LOST" in ln for ln in job.state()["lines"])
+    assert job.stop() == "stopped (Ctrl+C)"
+    wait_done(job)
+    assert "px.stop()" in job.state()["lines"]
+
+
+@pytest.mark.parametrize("key", sorted(remote.DRIVES - {"follow"}))
+def test_every_other_drive_still_stops_when_the_phone_is_gone(key, monkeypatch):
+    monkeypatch.setattr(remote, "LINK_LOST_S", 0.4)
+    job = fake(CAR)
+    job.start(key, client="phone")
+    wait_done(job)
+    assert any("LINK LOST" in ln for ln in job.state()["lines"])
+
+
 def test_old_page_without_heartbeat_cannot_drive(server):
     base, job, _ = server
     code, body = call(base + "/api/run", {"key": "drive"})

@@ -16,6 +16,8 @@ Only one script runs at a time (they share the camera and motors). Python standa
 Heartbeat stop: the page that started a drive keeps telling the Pi "I'm still here". If the Pi hears
 nothing for LINK_LOST_S, it stops the car (same clean stop as the red button). Locking the phone or
 switching to another app counts as a lost link too, because then nobody can reach STOP.
+Follow me is the exception (NO_HEARTBEAT): the phone's own screen can be the marker, so the page is
+hidden while the car drives. Taking the marker out of view is what stops the car there.
 """
 import argparse
 import json
@@ -73,6 +75,7 @@ ACTIONS = {
 }
 MAIN = ["doctor", "drive", "drive_stop", "drive_nomat", "follow", "sonar"]
 DRIVES = {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox", "follow", "sonar"}   # these need the heartbeat
+NO_HEARTBEAT = {"follow"}      # ...except these: they stop by themselves when the marker is out of view
 MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
         "free", "git_pull", "reboot", "poweroff"]
 CONFIRM = {"free", "git_pull", "reboot", "poweroff"}
@@ -243,7 +246,7 @@ class Job:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=True)      # own process group (STOP hits the whole job), no terminal
             threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
-            self.client = client if key in DRIVES else None
+            self.client = client if key in DRIVES - NO_HEARTBEAT else None
             if self.client:
                 self.last_beat = time.monotonic()
                 threading.Thread(target=self._watch_link, args=(self.proc,), daemon=True).start()

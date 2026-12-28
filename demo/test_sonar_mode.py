@@ -293,3 +293,14 @@ def test_does_not_drive_on_a_bad_gyro_calibration(monkeypatch, capsys):
     sm.main()
     assert "STOP: gyro calibration failed" in capsys.readouterr().out
     assert {e[0] for e in room.events} == {"stop"}
+
+
+def test_battery_skips_impossible_readings(monkeypatch):
+    import pi_drive
+    monkeypatch.setattr(pi_drive.time, "sleep", lambda s: None)
+    volts = iter([3.73, 3.73, 2.66])                           # 11.19 V twice (seen on Dec 27), then a real one
+    adc = lambda pin: types.SimpleNamespace(read_voltage=lambda: next(volts))      # noqa: E731
+    monkeypatch.setitem(sys.modules, "robot_hat", types.SimpleNamespace(ADC=adc))
+    assert pi_drive.battery_volts() == 7.98
+    volts = iter([3.73] * 5)
+    assert pi_drive.battery_volts() is None

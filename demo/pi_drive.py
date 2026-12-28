@@ -218,12 +218,20 @@ def save_frames(folder, frames):
 
 def battery_volts():
     """Battery voltage from the Robot HAT: ADC A4 behind a 20k/10k divider, so x3 (SunFounder
-    Robot HAT V4 docs). Speed per motor power drops as the battery drains. None if unreadable."""
+    Robot HAT V4 docs). Speed per motor power drops as the battery drains. None if unreadable.
+
+    Dec 27: right after Picarx(), which restarts the HAT's chip, it read 11.19 V. The most it can really
+    read is 3.3 x 3 = 9.9 V, so anything above that is a bad read: wait a moment and ask again."""
     try:
         from robot_hat import ADC
-        return round(ADC("A4").read_voltage() * 3, 2)
+        for _ in range(5):
+            v = round(ADC("A4").read_voltage() * 3, 2)
+            if v <= 9.9:
+                return v
+            time.sleep(0.2)
     except Exception:
-        return None
+        pass
+    return None
 
 
 def open_stream(enabled):

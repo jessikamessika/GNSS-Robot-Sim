@@ -291,8 +291,8 @@ def main():
     px, head, reason = Picarx(), None, "Ctrl+C"
     try:
         px.set_dir_servo_angle(0)
-        print(f"battery {battery_volts()} V")
         head = steady_heading()
+        print(f"battery {battery_volts()} V")         # after the calibration: right after Picarx() it read nonsense
         if head is None:
             reason = f"gyro calibration failed {CAL_TRIES} times. Keep the car still, then check: python3 demo/imu.py --still 60"
             return

@@ -127,6 +127,9 @@ class Room:
 
     # gyro
     def snapshot(self): return float(sm.wrap_angle(self.h - self.start[2])), np.radians(1.0) ** 2
+    def calibrated(self, bias_dps):
+        self.tracker = types.SimpleNamespace(bias=np.radians(bias_dps))
+        return self
     def age(self): return 1.0 if self.gyro_dies_at and self.t > self.gyro_dies_at else 0.01
 
     # clock
@@ -272,10 +275,21 @@ def test_main_logs_the_run(monkeypatch, tmp_path, capsys):
     monkeypatch.setitem(sys.modules, "picarx", types.SimpleNamespace(Picarx=lambda: room))
     monkeypatch.setattr(sm, "time", types.SimpleNamespace(time=room.time, sleep=room.sleep, strftime=lambda f: "run-sonar-x.csv"))
     monkeypatch.setattr(sm, "Watchdog", QuietWatchdog)
-    monkeypatch.setattr(sm, "make_heading", lambda use_imu, h0: room)
+    biases = iter([-0.402, 0.84])                              # the car was touched during the first calibration
+    monkeypatch.setattr(sm, "make_heading", lambda use_imu, h0: room.calibrated(next(biases)))
     monkeypatch.setattr(sm, "__file__", str(tmp_path / "sonar_mode.py"))
     monkeypatch.setattr(sys, "argv", ["sonar_mode.py", "--skip-doctor", "--max-m", "0.5"])
     sm.main()
     out = capsys.readouterr().out
-    assert "STOP: distance limit" in out and "closest echo" in out and "could be off by" in out and room.power == 0
+    assert "STOP: distance limit" in out and "closest echo" in out and out.count("trying again") == 1 and "could be off by" in out and room.power == 0
     assert len((tmp_path / "runs" / "run-sonar-x.csv").read_text().splitlines()) > 20
+
+
+def test_does_not_drive_on_a_bad_gyro_calibration(monkeypatch, capsys):
+    room = Room([])
+    monkeypatch.setitem(sys.modules, "picarx", types.SimpleNamespace(Picarx=lambda: room))
+    monkeypatch.setattr(sm, "make_heading", lambda use_imu, h0: room.calibrated(-0.402))
+    monkeypatch.setattr(sys, "argv", ["sonar_mode.py", "--skip-doctor"])
+    sm.main()
+    assert "STOP: gyro calibration failed" in capsys.readouterr().out
+    assert {e[0] for e in room.events} == {"stop"}

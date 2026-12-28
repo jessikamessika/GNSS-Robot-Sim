@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from doctor import IMU_BIAS_DPS
 from heading import predict_drive, wrap_angle
 from pi_drive import (Watchdog, make_heading, battery_volts, POWER, SPEED_MPS, STEER_RIGHT_DEG, HOLD_GAIN,
                       HOLD_MAX_DEG, IMU_STALE_S, K_SIGMA, Q_POS)
@@ -56,6 +57,8 @@ LOST_M = 0.35            # uncertainty circle (K_SIGMA sigma) bigger than this: 
 Q_HOP = 0.03             # m per sqrt(s) while hopping or backing up: starts and stops are less exact [My read]
 Q_TURN = 0.06            # m per sqrt(s) in a turn. Dec 23: one blind turn ended 21 cm off with a 12 cm buffer.
                          # 0.06 makes one turn add enough to cover that error
+BIAS_OFF_DPS = 0.5       # gyro bias this far from normal: the car moved while calibrating (same limit as doctor.py)
+CAL_TRIES = 3
 MAX_RUN_S = 60.0
 MAX_DRIVE_M = 4.0        # a backstop: with a turn or two, LOST_M normally ends the run first
 LOOP_S = 0.06            # one ping per loop. The HC-SR04 manual asks for more than 60 ms between pings
@@ -258,6 +261,20 @@ def explore(px, head, max_s=MAX_RUN_S, max_m=MAX_DRIVE_M, dry_run=False, log=Non
               f"no echo for {100 * silent_go / max(1, go):.0f}% of the driving, slowest loop {slowest_ms:.0f} ms")
 
 
+def steady_heading():
+    """Calibrate the gyro, and again if the car moved meanwhile. None if it never works.
+    Dec 27: one run got -0.40 deg/s instead of +0.84, and then "turned" 10 deg in 8 s while standing still.
+    On the mat a marker would fix that. Here nothing does."""
+    for _ in range(CAL_TRIES):
+        head = make_heading(True, 0.0)               # 3 s: the car must stand still
+        bias = float(np.degrees(head.tracker.bias))
+        if abs(bias - IMU_BIAS_DPS) <= BIAS_OFF_DPS:
+            return head
+        head.stop()
+        print(f"  that's not normal (about {IMU_BIAS_DPS:+.1f}): the car probably moved. Hands off, trying again.")
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true",
@@ -275,7 +292,10 @@ def main():
     try:
         px.set_dir_servo_angle(0)
         print(f"battery {battery_volts()} V")
-        head = make_heading(True, 0.0)               # 3 s gyro calibration: the car must stand still
+        head = steady_heading()
+        if head is None:
+            reason = f"gyro calibration failed {CAL_TRIES} times. Keep the car still, then check: python3 demo/imu.py --still 60"
+            return
         runs = Path(__file__).parent / "runs"
         runs.mkdir(exist_ok=True)
         path = runs / time.strftime("run-sonar-%Y%m%d-%H%M%S.csv")       # run-* is already gitignored

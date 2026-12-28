@@ -41,6 +41,7 @@ from car_frame import load_mat, to_car_frame, best_pair, PAN_SETTING, TILT_SETTI
 from gate import MarkerGate, spacing_error, SPACING_TOL_M
 from heading import HeadingTracker, heading_from_two_markers, predict_drive, wrap_angle
 from landmarks import fuse_markers, landmark_fix
+from live_view import LiveView
 from markers import make_detector, camera_matrix, measure
 from pi_see_markers import open_camera, SIDE_M, F_PX, SIZE
 from safety import safety_radius, must_stop
@@ -188,13 +189,16 @@ def check_start_pose(seen, mm, start_xy, h0, pos_tol=None, heading_tol_deg=None)
     return True, f"localized: markers {ids}, {off*100:.1f} cm from start, heading {dh:+.1f} deg"
 
 
-def start_check(cam, det, K, mm, start_xy, h0, seconds=None):
+def start_check(cam, det, K, mm, start_xy, h0, seconds=None, view=None):
     """Look for START_CHECK_S and judge the frame with the most known markers."""
     seconds = START_CHECK_S if seconds is None else seconds
     best, t_end = [], time.time() + seconds
     while time.time() < t_end:
-        gray = cv2.cvtColor(cam.capture_array(), cv2.COLOR_BGR2GRAY)
+        frame = cam.capture_array()
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         seen = [to_car_frame(o) for o in measure(gray, det, K, SIDE_M) if o["id"] in mm]
+        if view:
+            view.offer(frame, seen, phase="start check")
         if len(seen) > len(best):
             best = seen
     return check_start_pose(best, mm, start_xy, h0)
@@ -268,12 +272,14 @@ def run(px, args):
         print(exposure_line(cam))
     det = make_detector()
     K = camera_matrix(F_PX, SIZE[0], SIZE[1])
+    view = LiveView(mat=mat)                     # for the phone page. Off when run over SSH
     if not args.no_start_check:
         # Localize before you move: before the gyro calibration and Foxglove wait, so a bad start fails fast.
-        ok, msg = start_check(cam, det, K, mm, mat["start"], h0)
+        ok, msg = start_check(cam, det, K, mm, mat["start"], h0, view=view)
         print(msg)
         if not ok:
             cam.stop()
+            view.close(phase="not driving", reason=msg)
             print("Not driving. Fix the line above (or --no-start-check if you know why).")
             return
     covered = set(getattr(args, "cover", None) or [])
@@ -427,6 +433,7 @@ def run(px, args):
                    " ".join(f"{i}:{n:.1f}" for i, n in gate.last_nis.items()),
                    " ".join(map(str, sorted(gate.distrusted)))]
             log.writerow(row)
+            view.offer(frame, seen, gate.distrusted, kf, h, phase=phase, off_m=round(buffer, 3))
             print(f"\r{phase:8s} x {kf.x[0]:.2f} y {kf.x[1]:.2f}  buffer {buffer*100:4.1f} cm  "
                   f"heading {np.degrees(h):+6.1f}±{np.degrees(np.sqrt(var)):.1f}  markers {used}   ",
                   end="", flush=True)
@@ -441,6 +448,7 @@ def run(px, args):
         px.set_dir_servo_angle(0)
         cam.stop()
         head.stop()
+        view.close(phase="stopped", reason=reason or "Ctrl+C")
         secs = max(1e-6, time.time() - t0)
         print(f"\nSTOP: {reason or 'Ctrl+C'}")
         print(f"estimate x {kf.x[0]:.3f} y {kf.x[1]:.3f} m   camera {frames / secs:.1f} Hz   "

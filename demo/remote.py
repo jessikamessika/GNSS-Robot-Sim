@@ -18,6 +18,10 @@ nothing for LINK_LOST_S, it stops the car (same clean stop as the red button). L
 switching to another app counts as a lost link too, because then nobody can reach STOP.
 Follow me is the exception (NO_HEARTBEAT): the phone's own screen can be the marker, so the page is
 hidden while the car drives. Taking the marker out of view is what stops the car there.
+
+Live view: the script that has the camera leaves its latest picture + position in VIEW_FILE (see
+live_view.py), and the page asks for it a few times a second. The heartbeat goes first: while a beat
+isn't getting through, the page asks for no pictures. No stop depends on the view.
 """
 import argparse
 import json
@@ -28,6 +32,7 @@ import runpy
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -41,6 +46,7 @@ MAX_LINES = 300          # lines of output the page keeps
 CLOCK_FIX_S = 120        # Pi clock this far from the phone's = set it from the phone (e.g. no internet time yet)
 SIGINT_WAIT_S = 3.0      # STOP: wait this long after Ctrl+C before force-killing
 LINK_LOST_S = 1.0        # drives only: this long without a heartbeat from the phone = stop the car
+VIEW_FILE = str(Path("/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()) / "picar-view")   # in memory
 HW_DEVICES = ("/dev/gpiochip", "/dev/video", "/dev/media")   # motors/servos (lgpio) and camera
 
 # Small jobs that aren't scripts in demo/. Run inside the child shim below.
@@ -76,6 +82,7 @@ ACTIONS = {
 MAIN = ["doctor", "drive", "drive_stop", "drive_nomat", "follow", "sonar"]
 DRIVES = {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox", "follow", "sonar"}   # these need the heartbeat
 NO_HEARTBEAT = {"follow"}      # ...except these: they stop by themselves when the marker is out of view
+LIVE = DRIVES | {"markers"}    # these fill the live view
 MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
         "free", "git_pull", "reboot", "poweroff"]
 CONFIRM = {"free", "git_pull", "reboot", "poweroff"}
@@ -203,13 +210,25 @@ def _alive(pid):
         return True
 
 
+def read_view(path, after=""):
+    """The live view's latest file -> (bytes, age in ms), or None if there's none newer than `after`."""
+    try:
+        with open(path, "rb") as f:
+            body = f.read()
+        seq = json.loads(body[:body.index(b"\n")])["seq"]      # when it was taken: ms on the Pi's uptime clock
+    except (OSError, ValueError, KeyError):
+        return None
+    return None if str(seq) == after else (body, max(0, int(time.monotonic() * 1000) - seq))
+
+
 class Job:
     """The one script running now (or the last one), with its output."""
 
-    def __init__(self, command_for=child_command, holders_fn=hardware_holders, motors_off_fn=None):
+    def __init__(self, command_for=child_command, holders_fn=hardware_holders, motors_off_fn=None, view_file=VIEW_FILE):
         self.command_for = command_for
         self.holders_fn = holders_fn
         self.motors_off_fn = motors_off_fn
+        self.view_file = view_file
         self.lock = threading.Lock()
         self.proc = None
         self.key = None
@@ -241,6 +260,9 @@ class Job:
             self.key, self.started = key, time.time()
             self.lines.append(f"$ {' '.join(argv)}")
             env = dict(os.environ, PYTHONUNBUFFERED="1", PICAR_REMOTE="1")
+            if key in LIVE:
+                env["PICAR_VIEW"] = self.view_file
+                Path(self.view_file).unlink(missing_ok=True)      # don't show the last run as if it were this one
             self.proc = subprocess.Popen(
                 self.command_for(kind, argv), cwd=REPO, env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -390,8 +412,13 @@ background:#d22;font-size:26px;font-weight:700;padding:22px}
 pre{background:#000;color:#9f9;font-size:12px;padding:8px;border-radius:8px;height:38vh;overflow:auto;white-space:pre-wrap}
 .row{display:flex;gap:6px}.row input{flex:1;font-size:17px;padding:10px;border-radius:10px;border:0}
 .row button{width:auto;padding:10px 16px;font-size:16px;background:#456}
-details summary{font-size:16px;padding:10px 0;color:#bbb}</style></head><body>
+details summary{font-size:16px;padding:10px 0;color:#bbb}
+#live{margin-bottom:10px}#live summary{padding:4px 0 8px}#cam{display:block;width:100%;aspect-ratio:4/3;background:#000;border-radius:8px 8px 0 0}
+#map{display:block;width:100%;background:#1b1f27}#est{background:#1b1f27;border-radius:0 0 8px 8px;padding:6px 10px 9px;font-size:15px;line-height:1.4}
+#est small{color:#9ab}#est b.bad{color:#f77}#live.old #cam{opacity:.45}#age.ok{color:#5d8}#age.bad{color:#fb5}</style></head><body>
 <h1>PiCar-X remote</h1><div id="st">connecting...</div>
+<details id="live" open hidden><summary>Live view <span id="age"></span></summary>
+<img id="cam" alt=""><canvas id="map"></canvas><div id="est"></div></details>
 %MAIN%
 <pre id="log"></pre>
 <div class="row"><input id="txt" placeholder="type into the script (optional)">
@@ -399,23 +426,73 @@ details summary{font-size:16px;padding:10px 0;color:#bbb}</style></head><body>
 <details><summary>More</summary>%MORE%</details>
 <button id="stop" onclick="stopJob()">STOP</button>
 <script>
-const CONFIRM=%CONFIRM%;let busy=false,lastLen=-1;
+const CONFIRM=%CONFIRM%,LIVE=%LIVE%;let busy=false,lastLen=-1,job=null,lines=[],beatOk=true;
 const ME=Math.random().toString(36).slice(2)+Date.now().toString(36);
 // Heartbeat: one request at a time, given up after 250 ms so a lost packet can't block the next one.
 async function beat(){if(!document.hidden){const c=new AbortController(),t=setTimeout(()=>c.abort(),250);
-try{await fetch('/api/beat',{method:'POST',body:JSON.stringify({client:ME}),signal:c.signal})}catch(e){}clearTimeout(t)}
+try{await fetch('/api/beat',{method:'POST',body:JSON.stringify({client:ME}),signal:c.signal});beatOk=true}catch(e){beatOk=false}clearTimeout(t)}
 setTimeout(beat,150)}
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
-async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k,client:ME});note(r.msg)}
+async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k,client:ME});note(r.msg);if(LIVE.includes(k))scrollTo(0,0)}
 async function stopJob(){note('stopping...');const r=await post('/api/stop');note(r.msg)}
 async function send(){const t=document.getElementById('txt');const r=await post('/api/input',{text:t.value});t.value='';note(r.msg)}
 let noteT=0;function note(m){document.getElementById('st').textContent=m;noteT=Date.now()}
 async function poll(){try{const s=await (await fetch('/api/state')).json();const log=document.getElementById('log');
 const atEnd=log.scrollTop+log.clientHeight>=log.scrollHeight-30;const txt=s.lines.join('\\n');
 if(txt.length!==lastLen||log.textContent!==txt){log.textContent=txt;lastLen=txt.length;if(atEnd)log.scrollTop=log.scrollHeight}
-busy=s.running;document.querySelectorAll('button.job').forEach(b=>b.disabled=busy);
+busy=s.running;job=s.key;lines=s.lines;document.querySelectorAll('button.job').forEach(b=>b.disabled=busy);
 if(Date.now()-noteT>4000)document.getElementById('st').textContent=s.running?('running: '+s.label):(s.label?('idle (last: '+s.label+', exit '+s.exit+')'):'idle')
 }catch(e){document.getElementById('st').textContent='no connection to the car'}setTimeout(poll,700)}
+// Live view. One picture at a time, so late ones can't pile up, and none while the heartbeat isn't getting
+// through: the heartbeat keeps the car driving, the picture is only for looking.
+const el=i=>document.getElementById(i);let seq='',newAt=0,lag=0,view=null,camUrl='';
+async function look(){const t0=performance.now(),live=busy&&LIVE.includes(job);
+if(!document.hidden&&beatOk&&el('live').open){const c=new AbortController(),t=setTimeout(()=>c.abort(),1500);
+try{const r=await fetch('/api/view?after='+seq,{signal:c.signal});
+if(r.status===200){const b=new Uint8Array(await r.arrayBuffer()),n=b.indexOf(10);view=JSON.parse(new TextDecoder().decode(b.subarray(0,n)));
+seq=view.seq;newAt=performance.now();lag=Number(r.headers.get('X-Age-Ms'))+newAt-t0;showView(b.subarray(n+1))}}catch(e){}clearTimeout(t)}
+const quiet=(performance.now()-newAt)/1000,a=el('age');
+a.className=live?(quiet<1?'ok':'bad'):'';
+a.textContent=!live?'(last run)':quiet<1?'● live, '+(lag/1000).toFixed(1)+' s behind':'no new picture for '+quiet.toFixed(0)+' s';
+el('live').classList.toggle('old',live&&quiet>=1);
+setTimeout(look,live?Math.max(20,125-(performance.now()-t0)):500)}
+function showView(jpg){el('live').hidden=false;const im=el('cam');im.style.display=jpg.length?'':'none';
+if(jpg.length){const u=URL.createObjectURL(new Blob([jpg],{type:'image/jpeg'})),old=camUrl;camUrl=im.src=u;if(old)URL.revokeObjectURL(old)}
+drawMap();const v=view,e=el('est');e.textContent='';
+const add=(tag,txt,cls)=>{const n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;e.append(n);return n};
+let why=v.reason||'';if(why==='Ctrl+C')why=lines.some(l=>l.startsWith('LINK LOST'))?'phone link lost':'STOP pressed';
+add('b',v.phase+(why?': '+why:''));e.append(document.createElement('br'));
+const f=[];if(v.off_m!=null)f.push('could be off by '+Math.round(v.off_m*100)+' cm');
+if(v.heading_deg!=null)f.push('heading '+Math.round(v.heading_deg)+'°');if(v.info)f.push(v.info);
+if(!v.info&&v.phase!=='stopped')f.push(v.ids.length?'sees marker '+v.ids.join(', '):'sees no marker');
+add('span',f.join(' · '));if(v.rejected.length){e.append(' · ');add('b','ignoring marker '+v.rejected.join(', '),'bad')}
+if(v.ellipse){e.append(document.createElement('br'));add('small','Blue ellipse: where the car could be (3σ).'+(v.limit_m?' It stops when that reaches the dashed circle.':''))}}
+// Map. The mat is drawn as printed (driving direction to the right), an empty floor with "ahead" up.
+function drawMap(){const v=view,c=el('map'),m=v.map;if(!m&&!v.ellipse){c.style.display='none';return}c.style.display='';
+const turn=m?(x,y)=>[x,y]:(x,y)=>[-y,x];let lo,hi;
+if(m){lo=[-.04,-.04];hi=[m.size[0]+.04,m.size[1]+.04]}else{const r=Math.max(v.ellipse[0],v.limit_m||0)+.05;
+const p=v.trail.map(q=>turn(...q)),q=turn(v.x,v.y);p.push([-.5,-.2],[.5,.8],[q[0]-r,q[1]-r],[q[0]+r,q[1]+r]);
+lo=[0,1].map(i=>Math.min(...p.map(a=>a[i])));hi=[0,1].map(i=>Math.max(...p.map(a=>a[i])))}
+const W=c.clientWidth,H=m?W*(hi[1]-lo[1])/(hi[0]-lo[0]):Math.min(W*.8,320),d=window.devicePixelRatio||1;
+c.style.height=H+'px';c.width=W*d;c.height=H*d;const g=c.getContext('2d');g.scale(d,d);
+const s=Math.min(W/(hi[0]-lo[0]),H/(hi[1]-lo[1])),ox=(W-s*(hi[0]-lo[0]))/2,oy=(H-s*(hi[1]-lo[1]))/2;
+const P=(x,y)=>{const t=turn(x,y);return[ox+(t[0]-lo[0])*s,H-oy-(t[1]-lo[1])*s]};
+const poly=(pts,fill,line)=>{g.beginPath();pts.forEach(q=>g.lineTo(...P(...q)));g.closePath();if(fill){g.fillStyle=fill;g.fill()}if(line){g.strokeStyle=line;g.stroke()}};
+g.font='11px system-ui';g.textAlign='center';g.textBaseline='middle';g.lineWidth=1;
+if(m){const[w,h]=m.size,[a,b]=m.turn_zone_x;poly([[0,0],[w,0],[w,h],[0,h]],'#2a3140','#566');
+poly([[a,.05],[b,.05],[b,.21],[a,.21]],'rgba(60,200,110,.3)');poly(m.red_zone,'rgba(230,50,50,.75)');
+for(const[i,q]of Object.entries(m.markers)){const[X,Y]=P(...q),bad=v.rejected.includes(+i),on=v.ids.includes(+i);
+g.fillStyle=bad?'#e33':on?'#3d6':'#ddd';g.fillRect(X-8,Y-8,16,16);g.fillStyle='#000';g.fillText(i,X,Y)}
+const[X,Y]=P(...m.start);g.strokeStyle='#889';g.strokeRect(X-6,Y-6,12,12)}
+else{const[X,Y]=P(0,0);g.strokeStyle='#ccc';g.beginPath();g.moveTo(X-7,Y);g.lineTo(X+7,Y);g.moveTo(X,Y-7);g.lineTo(X,Y+7);g.stroke();
+g.fillStyle='#9ab';g.fillText('start',X+24,Y+2);g.beginPath();g.moveTo(12,H-12);g.lineTo(12+s*.5,H-12);g.stroke();g.fillText('0.5 m',12+s*.25,H-22)}
+if(!v.ellipse)return;
+g.strokeStyle='#7cf';g.lineWidth=2;g.beginPath();v.trail.forEach(q=>g.lineTo(...P(...q)));g.lineTo(...P(v.x,v.y));g.stroke();
+const[X,Y]=P(v.x,v.y),off=m?0:90,rad=a=>-(a+off)*Math.PI/180;
+g.beginPath();g.ellipse(X,Y,v.ellipse[0]*s,v.ellipse[1]*s,rad(v.ellipse[2]),0,7);g.fillStyle='rgba(70,150,255,.35)';g.fill();g.stroke();
+if(v.limit_m){g.setLineDash([5,5]);g.strokeStyle='#fb5';g.beginPath();g.arc(X,Y,v.limit_m*s,0,7);g.stroke();g.setLineDash([])}
+g.save();g.translate(X,Y);g.rotate(rad(v.heading_deg||0));g.fillStyle='#ffd21f';g.beginPath();g.moveTo(9,0);g.lineTo(-6,6);g.lineTo(-3,0);g.lineTo(-6,-6);g.fill();g.restore()}
+look();
 post('/api/clock',{epoch_s:Date.now()/1000}).then(r=>note(r.msg)).catch(()=>{});poll();beat();
 </script></body></html>"""
 
@@ -427,7 +504,7 @@ def render_page():
             for k in keys)
     more = buttons([k for k in MORE if k not in CONFIRM], "more") + buttons([k for k in MORE if k in CONFIRM], "warn")
     return (PAGE.replace("%MAIN%", buttons(MAIN, "")).replace("%MORE%", more)
-            .replace("%CONFIRM%", json.dumps(sorted(CONFIRM))))
+            .replace("%CONFIRM%", json.dumps(sorted(CONFIRM))).replace("%LIVE%", json.dumps(sorted(LIVE))))
 
 
 def make_handler(job, motors_off_fn=motors_off, clock_fn=set_clock):
@@ -437,12 +514,14 @@ def make_handler(job, motors_off_fn=motors_off, clock_fn=set_clock):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body, ctype="application/json"):
+        def _send(self, code, body, ctype="application/json", extra=None):
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
@@ -451,6 +530,12 @@ def make_handler(job, motors_off_fn=motors_off, clock_fn=set_clock):
                 self._send(200, page, "text/html; charset=utf-8")
             elif self.path.startswith("/api/state"):
                 self._send(200, job.state())
+            elif self.path.startswith("/api/view"):
+                view = read_view(job.view_file, self.path.partition("after=")[2])
+                if view:
+                    self._send(200, view[0], "application/octet-stream", {"X-Age-Ms": str(view[1])})
+                else:
+                    self._send(204, b"")
             else:
                 self._send(404, {"msg": "not found"})
 

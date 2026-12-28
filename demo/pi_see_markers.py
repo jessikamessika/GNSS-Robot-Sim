@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from picamera2 import Picamera2
 
+from live_view import LiveView
 from markers import make_detector, camera_matrix, measure
 
 SIDE_M = 0.070            # black square side on the mat, ruler-measured
@@ -89,11 +90,13 @@ def main():
     det = make_detector()
     K = camera_matrix(F_PX, SIZE[0], SIZE[1])
     f_samples, last_save = [], 0.0
+    view = LiveView()                                    # for the phone page. Off when run over SSH
     try:
         while True:
             frame = cam.capture_array()                  # RGB888 = BGR byte order, what OpenCV expects
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             seen = measure(gray, det, K, SIDE_M)
+            view.offer(frame, seen, phase="see markers")
             if args.calibrate:
                 for m in seen:
                     f_samples.append(side_px(m["corners"]) * args.calibrate / SIDE_M)
@@ -107,6 +110,7 @@ def main():
                 print("   ".join(f'ID {m["id"]}: {m["range"]:.2f} m, {m["bearing_deg"]:+.0f} deg'
                                  for m in seen) or "no marker")
             if args.save and time.time() - last_save > 1.0:
+                frame = frame.copy()                         # the live view may still be reading the original
                 for m in seen:
                     cv2.polylines(frame, [m["corners"].astype(int)], True, (0, 255, 0), 3)
                 cv2.imwrite(str(Path(__file__).parent / "last_frame.jpg"), frame)
@@ -116,6 +120,7 @@ def main():
         pass
     finally:
         cam.stop()
+        view.close(phase="stopped")
 
 
 if __name__ == "__main__":

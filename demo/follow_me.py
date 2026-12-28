@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 from car_frame import to_car_frame
+from live_view import LiveView
 from markers import DICT, make_detector, camera_matrix, measure
 from pi_drive import Watchdog, POWER, ULTRASONIC_STOP_CM, battery_volts, exposure_line
 from pi_see_markers import open_camera, SIDE_M, F_PX, SIZE
@@ -110,7 +111,9 @@ class CardFinder:
         if card is None:
             half = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
             card = self._nearest(measure(half, self.det_dim, self.K_half, SIDE_M))
-            self.second_looks += card is not None
+            if card is not None:
+                self.second_looks += 1
+                card["corners"] = card["corners"] * 2        # back to full-size pixels, for the live view
         return card
 
     def _nearest(self, seen):
@@ -118,7 +121,7 @@ class CardFinder:
         return min(cards, key=lambda o: o["range"]) if cards else None
 
 
-def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None, lost=None):
+def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None, lost=None, view=None):
     """The loop. Returns why it ended. lost: a list that gets (seconds, image) each time the card is lost."""
     finder = CardFinder(card_id)
     brain, wd = Follower(), Watchdog(px)
@@ -157,6 +160,9 @@ def follow(px, cam, card_id, dry_run=False, max_s=MAX_RUN_S, log=None, lost=None
                 if power != power_now:
                     px.forward(power) if power else px.stop()
                     power_now = power
+            if view:
+                view.offer(frame, [card] if card else [], phase=state,
+                           info=f"card {card['range']:.2f} m away" if card else "")
             rng, brg = (card["range"], card["bearing_deg"]) if card else (float("nan"), float("nan"))
             print(f"\r{state:9s} card {rng:4.2f} m {brg:+4.0f} deg  steer {steer:+3.0f}  "
                   f"ultrasonic {dist:4.0f} cm   ", end="", flush=True)
@@ -183,7 +189,7 @@ def main():
         if not run_checks(quick=True, use_imu=False):
             sys.exit("Preflight FAILED: fix the lines above (or --skip-doctor if you know why).")
     from picarx import Picarx
-    px, cam, reason, lost, path = Picarx(), None, "Ctrl+C", [], None
+    px, cam, reason, lost, path, view = Picarx(), None, "Ctrl+C", [], None, LiveView()
     try:
         px.set_dir_servo_angle(0)
         px.set_cam_pan_angle(PAN)
@@ -198,13 +204,14 @@ def main():
             log = csv.writer(f)
             log.writerow(["t", "state", "card_m", "bearing_deg", "steer_deg", "power", "ultrasonic_cm", "loop_ms", "brightness"])
             print(f"Hold card ID {args.id} facing the car." + ("  DRY RUN: motors stay off." if args.dry_run else ""))
-            reason = follow(px, cam, args.id, args.dry_run, log=log, lost=lost)
+            reason = follow(px, cam, args.id, args.dry_run, log=log, lost=lost, view=view)
     except KeyboardInterrupt:
         pass
     finally:
         px.stop()
         if cam:
             cam.stop()
+        view.close(phase="stopped", reason=reason)
         print(f"STOP: {reason}")
         if lost:                                 # the motors are off by now
             folder = path.with_name(path.stem + "-frames")

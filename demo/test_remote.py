@@ -297,3 +297,28 @@ def test_every_driving_button_is_covered():
     drivers = {k for k, (_, (_, argv)) in remote.ACTIONS.items()
                if argv and argv[0] in ("demo/pi_drive.py", "demo/follow_me.py", "demo/sonar_mode.py")}
     assert drivers == remote.DRIVES
+
+
+# ---- Live view (Dec 27) ----
+
+def test_live_view_is_served_and_cleared_for_the_next_drive(server, tmp_path):
+    base, job, _ = server
+    job.view_file = str(tmp_path / "view")
+    assert call(base + "/api/view?after=")[0] == 204
+    (tmp_path / "view").write_bytes(b'{"seq": 5}\njpeg')
+    assert call(base + "/api/view?after=") == (200, b'{"seq": 5}\njpeg')
+    assert call(base + "/api/view?after=5")[0] == 204
+    assert call(base + "/api/run", {"key": "battery"})[0] == 200       # no camera: the last picture stays
+    wait_done(job)
+    assert (tmp_path / "view").exists()
+    assert call(base + "/api/run", {"key": "drive", "client": "phone"})[0] == 200
+    assert not (tmp_path / "view").exists()
+
+
+def test_only_scripts_with_a_view_are_told_where_to_put_it():
+    code = "import os; print('view', os.environ.get('PICAR_VIEW'))"
+    for key, want in (("sonar", remote.VIEW_FILE), ("battery", "None")):
+        job = fake(code)
+        job.start(key)
+        wait_done(job)
+        assert f"view {want}" in job.state()["lines"]

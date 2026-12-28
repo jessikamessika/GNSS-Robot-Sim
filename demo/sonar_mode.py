@@ -32,6 +32,7 @@ import numpy as np
 
 from doctor import IMU_BIAS_DPS
 from heading import predict_drive, wrap_angle
+from live_view import LiveView
 from pi_drive import (Watchdog, make_heading, battery_volts, POWER, SPEED_MPS, STEER_RIGHT_DEG, HOLD_GAIN,
                       HOLD_MAX_DEG, IMU_STALE_S, K_SIGMA, Q_POS)
 from safety import safety_radius
@@ -194,7 +195,7 @@ class Explorer:
         return "turn", self._pace(now)[1], STEER_RIGHT_DEG
 
 
-def explore(px, head, max_s=MAX_RUN_S, max_m=MAX_DRIVE_M, dry_run=False, log=None):
+def explore(px, head, max_s=MAX_RUN_S, max_m=MAX_DRIVE_M, dry_run=False, log=None, view=None):
     """The loop. Returns why it ended. Position: x = ahead of the start, y = left of it, metres."""
     brain, wd = Explorer(head.snapshot()[0], max_s, max_m), Watchdog(px)
     kf = KalmanFilter([0.0, 0.0], np.zeros((2, 2)))       # the start is the origin, so no doubt about it yet
@@ -248,6 +249,9 @@ def explore(px, head, max_s=MAX_RUN_S, max_m=MAX_DRIVE_M, dry_run=False, log=Non
                 log.writerow([round(now - t0, 3), state, round(dist, 1), power, round(steer, 1),
                               round(kf.x[0], 4), round(kf.x[1], 4), round(circle, 4),
                               round(float(np.degrees(h)), 2), round(brain.driven, 3), round(dt * 1000, 1)])
+            if view:
+                view.offer(kf=kf, h=h, phase=state, off_m=round(circle, 3),
+                           info=f"echo {dist:.0f} cm" if dist > 0 else "no echo")
             if brain.reason:
                 return brain.reason
             time.sleep(max(0.0, LOOP_S - (time.time() - now)))
@@ -288,7 +292,7 @@ def main():
         if not run_checks(quick=True, use_imu=True):
             sys.exit("Preflight FAILED: fix the lines above (or --skip-doctor if you know why).")
     from picarx import Picarx
-    px, head, reason = Picarx(), None, "Ctrl+C"
+    px, head, reason, view = Picarx(), None, "Ctrl+C", LiveView(limit_m=LOST_M)
     try:
         px.set_dir_servo_angle(0)
         head = steady_heading()
@@ -305,13 +309,14 @@ def main():
                           "heading_deg", "driven_m", "loop_ms"])
             if args.dry_run:
                 print("DRY RUN: motors stay off.")
-            reason = explore(px, head, max_m=args.max_m, dry_run=args.dry_run, log=log)
+            reason = explore(px, head, max_m=args.max_m, dry_run=args.dry_run, log=log, view=view)
     except KeyboardInterrupt:
         pass
     finally:
         px.stop()
         if head:
             head.stop()
+        view.close(phase="stopped", reason=reason)
         print(f"STOP: {reason}")
 
 

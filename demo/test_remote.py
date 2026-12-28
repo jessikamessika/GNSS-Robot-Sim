@@ -274,5 +274,5 @@ def test_old_page_without_heartbeat_cannot_drive(server):
 def test_every_driving_button_is_covered():
     """Any button that runs a script which drives must be in DRIVES, or it has no link check."""
     drivers = {k for k, (_, (_, argv)) in remote.ACTIONS.items()
-               if argv and argv[0] in ("demo/pi_drive.py", "demo/follow_me.py")}
+               if argv and argv[0] in ("demo/pi_drive.py", "demo/follow_me.py", "demo/sonar_mode.py")}
     assert drivers == remote.DRIVES

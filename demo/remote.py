@@ -58,6 +58,7 @@ ACTIONS = {
     # Blind: no markers needed, drives the mat route from memory. The camera must still open.
     "drive_nomat": ("Drive: no mat (needs 1.5 m clear)", ("py", ["demo/pi_drive.py", "--no-start-check", "--no-stream"])),
     "follow":      ("Follow me (hold card ID 7)", ("py", ["demo/follow_me.py"])),
+    "sonar":       ("Drive around by sonar (floor only)", ("py", ["demo/sonar_mode.py"])),
     "markers":     ("See markers (mat pose)", ("py", ["demo/pi_see_markers.py", "--pose"])),
     "drive_noimu": ("Drive without gyro", ("py", ["demo/pi_drive.py", "--no-imu", "--no-stream"])),
     "drive_fox":   ("Drive + Foxglove (waits for Enter)", ("py", ["demo/pi_drive.py"])),
@@ -70,8 +71,8 @@ ACTIONS = {
     "poweroff":    ("Shut down Pi", ("sh", ["sudo", "-n", "/usr/sbin/poweroff"])),
     "free":        ("Free the car (stop other scripts)", ("free", [])),
 }
-MAIN = ["doctor", "drive", "drive_stop", "drive_nomat", "follow"]
-DRIVES = {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox", "follow"}   # these need the heartbeat
+MAIN = ["doctor", "drive", "drive_stop", "drive_nomat", "follow", "sonar"]
+DRIVES = {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox", "follow", "sonar"}   # these need the heartbeat
 MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
         "free", "git_pull", "reboot", "poweroff"]
 CONFIRM = {"free", "git_pull", "reboot", "poweroff"}

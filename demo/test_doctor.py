@@ -76,3 +76,14 @@ def test_sudo_ok_without_a_terminal(monkeypatch):
     monkeypatch.setattr(d.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())
     monkeypatch.setattr(d.sys, "stdin", io.StringIO(""))
     assert d.probe_sudo()["status"] == d.PASS
+
+
+def test_camera_mount_line():
+    settings = (-25, -20)
+    good = {"pan_setting": -25, "tilt_setting": -20, "pan_left_deg": 25.3, "tilt_down_deg": 20.4,
+            "rms_px": 0.4, "time": "2026-12-30 10:00:00"}
+    assert d.calib_status(good, settings, nudged_since=False)["status"] == d.PASS
+    assert d.calib_status(None, settings, nudged_since=False)["status"] == d.WARN
+    assert d.calib_status({**good, "pan_setting": -30}, settings, False)["status"] == d.WARN
+    r = d.calib_status(good, settings, nudged_since=True)
+    assert r["status"] == d.WARN and r["msg"] == "camera was nudged since the last calibration"   # no amount

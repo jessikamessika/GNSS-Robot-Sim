@@ -39,3 +39,9 @@ demo/runs/run-*.csv
 demo/runs/run-*-frames/
 demo/runs/doctor-*.txt
 demo/last_frame.jpg
+demo/last_start_check.jpg
+# One car's camera calibration (calibrate.py) and its hidden test nudge: not in git
+demo/calib.json
+demo/camera_nudge.json
+# latency_test.py output from Dec 26: kept on disk, not in git
+demo/runs/latency-*.csv

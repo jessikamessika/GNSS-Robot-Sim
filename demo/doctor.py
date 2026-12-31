@@ -248,6 +248,31 @@ def cal_volts():
     return None
 
 
+def calib_status(calib, settings, nudged_since):
+    """calib: calib.json as a dict or None. settings: today's (PAN_SETTING, TILT_SETTING).
+    nudged_since: the camera_nudge.json file is newer than calib.json. Never says by how much."""
+    if nudged_since:
+        return check("camera mount", WARN, "camera was nudged since the last calibration",
+                     "python3 demo/calibrate.py finds it (don't move the car first), or --reset ends the test.")
+    if calib is None:
+        return check("camera mount", WARN, f"not calibrated: servo settings pan {settings[0]}, tilt {settings[1]} "
+                     "taken as the true angles", "python3 demo/calibrate.py (car parked in the start box)")
+    if (calib.get("pan_setting"), calib.get("tilt_setting")) != tuple(settings):
+        return check("camera mount", WARN, f"calib.json is for pan {calib.get('pan_setting')}, tilt "
+                     f"{calib.get('tilt_setting')}, the mat pose is now {settings[0]}, {settings[1]}: ignored",
+                     "python3 demo/calibrate.py")
+    return check("camera mount", PASS, f"calib.json from {calib.get('time', '?')}: pan {calib['pan_left_deg']:.1f} "
+                 f"left, tilt {calib['tilt_down_deg']:.1f} down ({calib.get('rms_px', 0):.2f} px)")
+
+
+def probe_calib():
+    """Reads calib.json; only looks at the nudge file's time, never its contents."""
+    import car_frame as cf
+    nudge, calib_file = cf.NUDGE_FILE, cf.CALIB_FILE
+    nudged = nudge.exists() and (not calib_file.exists() or nudge.stat().st_mtime > calib_file.stat().st_mtime)
+    return calib_status(cf.load_calib(), (cf.PAN_SETTING, cf.TILT_SETTING), nudged)
+
+
 def probe_clock():
     v = sh("timedatectl show -p NTPSynchronized --value")
     synced = {"yes": True, "no": False}.get(v)
@@ -331,15 +356,14 @@ def probe_car():
     """Camera pose, camera fps/light/markers/check bar, ultrasonic. Moves servos, not wheels."""
     import cv2
     from picarx import Picarx
-    from car_frame import load_mat, PAN_SETTING, TILT_SETTING
+    from car_frame import load_mat, aim_camera
     from markers import make_detector, camera_matrix, measure
     from pi_see_markers import open_camera, SIDE_M, F_PX, SIZE
 
     out = []
     px = Picarx()
     px.stop()
-    px.set_cam_pan_angle(PAN_SETTING)
-    px.set_cam_tilt_angle(TILT_SETTING)
+    aim_camera(px)
     time.sleep(0.5)
     out.append(ultrasonic_status([px.get_distance() for _ in range(10)]))
 
@@ -378,7 +402,7 @@ def probe_car():
 def run_checks(quick=False, use_imu=True):
     """Run the checks, print and save the report. Returns True if nothing FAILed."""
     results = [probe_sudo(), probe_os(), *probe_modules(), *probe_power(), probe_clock(),
-               *probe_i2c(use_imu), *probe_network(), *probe_disk_git()]
+               *probe_i2c(use_imu), *probe_network(), *probe_disk_git(), probe_calib()]
     imu_ok = any(r["name"] == "imu wiring" and r["status"] != FAIL for r in results)
     if use_imu and imu_ok and not quick:
         try:

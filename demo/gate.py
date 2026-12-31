@@ -25,18 +25,24 @@ NIS_LIMIT_POS = 13.82     # chi-square, 2 dof, 99.9%: an honest marker fails 1 t
 NIS_LIMIT_HEADING = 10.83 # chi-square, 1 dof, 99.9%
 FLOOR_M = 0.01            # errors P and R leave out: wavy mat, camera mount angle, motors starting late
 SPACING_TOL_M = 0.03      # two markers' camera spacing vs the map (still car reads +0.3 to 0.4 cm)
+STRIKES = 2               # failed readings before a marker is out for the run. Dec 30: with 1, honest markers
+                          # were banned in 2 of 4 drives (camera shake, dim light)
 
 
 class MarkerGate:
-    """Screens each frame's markers. A marker that fails once is ignored for the rest of the run.
+    """Screens each frame's markers. A reading that fails is always thrown away; a marker that fails
+    STRIKES times is ignored for the rest of the run. Seen twice in one frame = a copy: out at once.
 
     Why for the whole run: with fewer fixes the filter's doubt P grows, so the limit loosens. A
     moved marker that keeps being offered would pass in the end if we let it try again.
+    Why 2 strikes, not 1: one shaken or dim frame can make an honest marker fail once. A moved one
+    fails every frame it's seen, so it reaches 2 on its next frame.
     """
 
     def __init__(self, marker_map, f_px, side_m, enabled=True):
         self.mm, self.f_px, self.side_m, self.enabled = marker_map, f_px, side_m, enabled
         self.distrusted = {}      # marker ID -> why
+        self.strikes = {}         # marker ID -> readings that failed so far
         self.last_nis = {}        # marker ID -> NIS in the latest frame (for the log)
 
     def screen(self, kf, seen, heading, sigma_angle_deg):
@@ -62,8 +68,8 @@ class MarkerGate:
                 news.append(self._distrust(i, "seen twice in one frame, so one is a copy"))
             elif nis > NIS_LIMIT_POS:
                 # the car trusts its own position here, so the whole residual is the marker's shift
-                news.append(self._distrust(i, f"looks {np.linalg.norm(y)*100:.0f} cm from its surveyed spot "
-                                              f"(NIS {nis:.0f}, limit {NIS_LIMIT_POS:.1f})"))
+                news.append(self._strike(i, f"looks {np.linalg.norm(y)*100:.0f} cm from its surveyed spot "
+                                            f"(NIS {nis:.0f}, limit {NIS_LIMIT_POS:.1f})"))
             else:
                 ok.append(o)
         # Check bar: two markers that each look fine but are the wrong distance apart can't both be
@@ -71,8 +77,8 @@ class MarkerGate:
         if self.enabled and (pair := best_pair(ok)) and spacing_error(*pair, self.mm) > SPACING_TOL_M:
             bad = max(pair, key=lambda o: self.last_nis[o["id"]])
             ok.remove(bad)
-            news.append(self._distrust(bad["id"], f"spacing to the other marker is "
-                                                  f"{spacing_error(*pair, self.mm)*100:.0f} cm off the map"))
+            news.append(self._strike(bad["id"], f"spacing to the other marker is "
+                                                f"{spacing_error(*pair, self.mm)*100:.0f} cm off the map"))
         return ok, news
 
     def backsight_ok(self, z, heading, var, r_var):
@@ -81,6 +87,13 @@ class MarkerGate:
             return True
         y = float(wrap_angle(z - heading))
         return y * y / (var + r_var) <= NIS_LIMIT_HEADING
+
+    def _strike(self, i, why):
+        """This reading of marker i failed: it's already left out. Ban the marker at STRIKES."""
+        n = self.strikes[i] = self.strikes.get(i, 0) + 1
+        if n >= STRIKES:
+            return self._distrust(i, why)
+        return f"marker {i}: reading dropped, {why}. Strike {n} of {STRIKES}."
 
     def _distrust(self, i, why):
         self.distrusted[i] = why

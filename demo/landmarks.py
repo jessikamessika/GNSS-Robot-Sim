@@ -38,7 +38,11 @@ def landmark_fix(obs, marker_xy, heading):
 
 
 
-def fix_noise(obs, heading, f_px, side_m, sigma_px=0.5, sigma_angle_deg=2.0):
+SIGMA_PX_NORMAL = 4.0     # marker size error, px. Dec 30 replay of 6 drives: single fixes scatter like 4 px
+SIGMA_PX_FAINT = 5.0      # ...and 5 px for the fainter-edge second look (obs["faint"]). Was 0.5 for both
+
+
+def fix_noise(obs, heading, f_px, side_m, sigma_px=None, sigma_angle_deg=2.0):
     """R for this fix: a 2x2 covariance in the MAP frame, in m^2.
 
     Build it in the "line of sight" frame first, where the two errors don't mix:
@@ -48,7 +52,10 @@ def fix_noise(obs, heading, f_px, side_m, sigma_px=0.5, sigma_angle_deg=2.0):
                                 (sigma_angle_deg lumps bearing error and heading error together)
     Then turn that ellipse onto the map. The line of sight points at
     heading + bearing, not at heading alone.
+    sigma_px None = SIGMA_PX_FAINT if obs["faint"] (pi_drive's second look), else SIGMA_PX_NORMAL.
     """
+    if sigma_px is None:
+        sigma_px = SIGMA_PX_FAINT if obs.get("faint") else SIGMA_PX_NORMAL
     sigma_along = obs["range"]**2 * (sigma_px / (f_px * side_m))
     sigma_across = obs["range"] * np.radians(sigma_angle_deg)
     D = np.diag([sigma_along**2, sigma_across**2])

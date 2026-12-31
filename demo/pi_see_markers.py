@@ -25,13 +25,19 @@ F_PX = 1221                # placeholder: replace with the --calibrate result fo
 SIZE = (1296, 972)        # full field of view on the ov5647 (2x2 binned mode)
 
 
-def open_camera(size=SIZE, max_shutter_ms=None):
+def open_camera(size=SIZE, max_shutter_ms=None, denoise=True):
     """max_shutter_ms: the longest exposure allowed. None = no limit (automatic goes to about 30 ms in dim light).
     Short = less blur while the car moves, but a noisier image. The gain stays automatic either way.
     In bright light automatic is already shorter than the limit, so it's left alone (a fixed 8 ms could
-    turn a sunny mat white)."""
+    turn a sunny mat white).
+    denoise: False turns off the camera's noise reduction. It averages over frames, so while the car moves it
+    can smear marker edges (Dec 30: markers missed while driving in dim light)."""
     cam = Picamera2()
-    cam.configure(cam.create_video_configuration(main={"size": size, "format": "RGB888"}))
+    config = {"main": {"size": size, "format": "RGB888"}}
+    if not denoise:
+        from libcamera import controls                   # comes with picamera2 on the Pi
+        config["controls"] = {"NoiseReductionMode": controls.draft.NoiseReductionModeEnum.Off}
+    cam.configure(cam.create_video_configuration(**config))
     cam.start()
     time.sleep(1.0)       # let exposure settle
     if max_shutter_ms and cam.capture_metadata()["ExposureTime"] > max_shutter_ms * 1000:     # microseconds
@@ -75,13 +81,12 @@ def main():
     args = ap.parse_args()
 
     if args.pose or args.pan is not None or args.tilt is not None:
-        from car_frame import PAN_SETTING, TILT_SETTING
+        from car_frame import PAN_SETTING, TILT_SETTING, aim_camera
         from picarx import Picarx                         # needs `sudo -v` first
         px = Picarx()
         pan = PAN_SETTING if args.pan is None else args.pan
         tilt = TILT_SETTING if args.tilt is None else args.tilt
-        px.set_cam_pan_angle(pan)
-        px.set_cam_tilt_angle(tilt)
+        aim_camera(px, pan, tilt)                          # adds calibrate.py's hidden nudge, if any
         px.set_dir_servo_angle(0)
         print(f"camera pose: pan {pan:+.0f}, tilt {tilt:+.0f}")
         time.sleep(0.5)

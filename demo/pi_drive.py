@@ -12,6 +12,7 @@
   python3 demo/pi_drive.py --mode stop --spoof 1 --no-gate   the same, but trusting every marker (the "before")
   python3 demo/pi_drive.py --mode stop --shutter-ms 0   camera exposure fully automatic (default: 8 ms at most)
   python3 demo/pi_drive.py --mode stop --save-frames    keep the camera images of the run, to see why a marker was missed
+  python3 demo/pi_drive.py --mode stop --denoise off    camera noise reduction off (default on)
 
 Every run writes demo/runs/run-<time>.csv. Ctrl+C stops the motors at any time.
 
@@ -37,7 +38,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from car_frame import load_mat, to_car_frame, best_pair, PAN_SETTING, TILT_SETTING
+from car_frame import load_mat, to_car_frame, best_pair, aim_camera, camera_mount
 from gate import MarkerGate, spacing_error, SPACING_TOL_M
 from heading import HeadingTracker, heading_from_two_markers, predict_drive, wrap_angle
 from landmarks import fuse_markers, landmark_fix
@@ -76,6 +77,10 @@ START_HEADING_DEG = 15   # ...and the car within this of "start_heading_deg" [My
 SHUTTER_MS = 8           # longest camera exposure. Dec 26, dim room, 2 runs each: 63 marker sightings at 8 ms, 14 at 30 ms (automatic)
 MAX_SAVED_FRAMES = 150   # --save-frames: kept in memory until the car has stopped (about 190 MB, 5 s at 30 Hz)
 SLOW_LOOP_MS = 200       # count loop passes slower than this (each one = 5 cm driven blind at 0.26 m/s)
+FAINT_THRESH_C = 3       # second look, fainter edges: adaptiveThreshConstant (OpenCV default 7)
+FAINT_OTSU_SD = 2.0      # ...and minOtsuStdDev (OpenCV default 5.0). Dec 30: markers missed while driving in dim light
+LAST_START_CHECK = Path(__file__).parent / "last_start_check.jpg"   # a refused start check's best frame (not in git)
+COAST_S = 1.0            # after the stop command: keep reading the ultrasonic this long (how far does it roll on?)
 # --------------------------------------------------------------------------------------------
 
 
@@ -176,12 +181,11 @@ def check_start_pose(seen, mm, start_xy, h0, pos_tol=None, heading_tol_deg=None)
         want = np.linalg.norm(np.subtract(mm[a["id"]], mm[b["id"]]))
         return False, (f"MARKERS DISAGREE: {a['id']} and {b['id']} are {got*100:.0f} cm apart, the map says "
                        f"{want*100:.0f} cm. One has been moved. Put it back.")
-    h = float(heading_from_two_markers(a, b, mm[a["id"]], mm[b["id"]]))
+    h, pos = start_fix(seen, mm)
     dh = float(np.degrees(wrap_angle(h - h0)))
     if abs(dh) > heading_tol_deg:
         return False, (f"NOT LOCALIZED: markers {ids} say the car points {dh:+.0f} deg off the mat direction "
                        f"(limit {heading_tol_deg:.0f}). Straighten it in the start box.")
-    pos = np.mean([landmark_fix(o, mm[o["id"]], h) for o in seen], axis=0)
     off = float(np.linalg.norm(pos - np.asarray(start_xy, float)))
     if off > pos_tol:
         return False, (f"NOT LOCALIZED: markers {ids} put the car {off*100:.0f} cm from the start box "
@@ -189,27 +193,111 @@ def check_start_pose(seen, mm, start_xy, h0, pos_tol=None, heading_tol_deg=None)
     return True, f"localized: markers {ids}, {off*100:.1f} cm from start, heading {dh:+.1f} deg"
 
 
-def start_check(cam, det, K, mm, start_xy, h0, seconds=None, view=None):
-    """Look for START_CHECK_S and judge the frame with the most known markers."""
+def start_fix(seen, mm):
+    """One still frame with 2+ mat markers -> (heading from the longest backsight, mean camera position)."""
+    a, b = best_pair(seen)
+    h = float(heading_from_two_markers(a, b, mm[a["id"]], mm[b["id"]]))
+    return h, np.mean([landmark_fix(o, mm[o["id"]], h) for o in seen], axis=0)
+
+
+def start_check(cam, det, K, mm, start_xy, h0, seconds=None, view=None, faint_det=None):
+    """Look for START_CHECK_S and judge the frame with the most known markers.
+
+    A frame where the normal detector finds fewer than 2 mat markers gets a second look with fainter edges
+    (Dec 30: at 8 ms in dim light the check saw 1 marker), and keeps whichever look found more. The rules
+    in check_start_pose stay the same. Refused: the best frame goes to LAST_START_CHECK, to look at.
+
+    Returns (ok, message, start position). The start position is the camera position averaged over every
+    frame that sees 2+ mat markers and passes check_start_pose on its own (a crooked or odd frame can't
+    pull it). None when refused. Dec 30: the filter started at mat["start"], wherever the car really sat."""
     seconds = START_CHECK_S if seconds is None else seconds
-    best, t_end = [], time.time() + seconds
+    faint_det = make_faint_detector() if faint_det is None else faint_det
+    best, best_frame, best_faint, t_end = [], None, False, time.time() + seconds
+    fixes = []                                   # camera position from each good still frame
     while time.time() < t_end:
         frame = cam.capture_array()
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         seen = [to_car_frame(o) for o in measure(gray, det, K, SIDE_M) if o["id"] in mm]
+        faint = False
+        if len(seen) < 2:
+            more = [to_car_frame(o) for o in measure(gray, faint_det, K, SIDE_M) if o["id"] in mm]
+            if len(more) > len(seen):
+                seen, faint = more, True
         if view:
             view.offer(frame, seen, phase="start check")
-        if len(seen) > len(best):
-            best = seen
-    return check_start_pose(best, mm, start_xy, h0)
+        if best_frame is None or len(seen) > len(best):
+            best, best_frame, best_faint = seen, frame, faint
+        if len(seen) >= 2 and check_start_pose(seen, mm, start_xy, h0)[0]:
+            fixes.append(start_fix(seen, mm)[1])
+    ok, msg = check_start_pose(best, mm, start_xy, h0)
+    if ok and best_faint:
+        msg += " (faint-edge look)"
+    start = None
+    if ok:
+        start = np.mean(fixes, axis=0)
+        spread = np.std(fixes, axis=0) * 100
+        msg += (f"; filter starts at x {start[0]:.3f} y {start[1]:.3f}, the mean of {len(fixes)} frames "
+                f"(sd {spread[0]:.1f}/{spread[1]:.1f} cm)")
+    if not ok and best_frame is not None:
+        cv2.imwrite(str(LAST_START_CHECK), best_frame)
+        print(f"start check refused: its best frame ({len(best)} mat marker(s)) saved to {LAST_START_CHECK}")
+    return ok, msg, start
 
 
-def exposure_line(cam):
+def grab(cam):
+    """One camera image and its SensorTimestamp (ns; picamera2: start of the exposure, on the same clock as
+    time.monotonic_ns). Same image as capture_array(). A camera without capture_request (the tests'): no stamp."""
+    if not hasattr(cam, "capture_request"):
+        return cam.capture_array(), None
+    req = cam.capture_request()
+    try:
+        return req.make_array("main"), req.get_metadata().get("SensorTimestamp")
+    finally:
+        req.release()
+
+
+def image_age_ms(stamp):
+    """How old an image is now, ms (None without a timestamp). Includes the exposure itself."""
+    return None if stamp is None else (time.monotonic_ns() - stamp) / 1e6
+
+
+def log_after_stop(px, path, t_stop, seconds=None):
+    """Logging only: read the ultrasonic for COAST_S after the stop command, to see how far the car rolls on.
+    Returns the readings [(seconds since the stop, cm)]; -1/-2 = no echo."""
+    seconds = COAST_S if seconds is None else seconds
+    out = []
+    try:
+        while (t := time.time() - t_stop) < seconds:
+            out.append((round(t, 3), round(float(px.get_distance()), 1)))
+            time.sleep(0.02)
+    except KeyboardInterrupt:
+        pass
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["t_since_stop_s", "ultrasonic_cm"])
+        w.writerows(out)
+    return out
+
+
+def exposure_line(cam, denoise=True):
     """Exposure time and gain the camera is using right now. Only call it while the car is still: it waits
     for a frame."""
     md = cam.capture_metadata()
     ms = md["ExposureTime"] / 1000
-    return f"camera: exposure {ms:.1f} ms, gain {md['AnalogueGain']:.1f} (the car moves {ms * SPEED_MPS:.1f} mm per exposure)"
+    return (f"camera: exposure {ms:.1f} ms, gain {md['AnalogueGain']:.1f} (the car moves {ms * SPEED_MPS:.1f} mm "
+            f"per exposure), denoise {'on' if denoise else 'off'}")
+
+
+def make_faint_detector():
+    """The second look (driving loop: no mat marker found; start check: fewer than 2): accepts fainter edges
+    (lower threshold) and flatter-looking cells (lower Otsu spread). More false squares, so the mat-ID
+    filter and the gate still apply."""
+    det = make_detector()
+    p = det.getDetectorParameters()
+    p.adaptiveThreshConstant = FAINT_THRESH_C
+    p.minOtsuStdDev = FAINT_OTSU_SD
+    det.setDetectorParameters(p)
+    return det
 
 
 def save_frames(folder, frames):
@@ -267,15 +355,20 @@ def run(px, args):
     mm = mat["markers"]
     h0 = np.radians(mat["start_heading_deg"])
     fox = open_stream(not args.no_stream)
-    cam = open_camera(max_shutter_ms=getattr(args, "shutter_ms", SHUTTER_MS))
+    denoise = getattr(args, "denoise", "on") == "on"
+    cam = open_camera(max_shutter_ms=getattr(args, "shutter_ms", SHUTTER_MS), denoise=denoise)
     if hasattr(cam, "capture_metadata"):         # the tests' fake cameras don't have it
-        print(exposure_line(cam))
+        print(exposure_line(cam, denoise))
     det = make_detector()
+    faint_det = make_faint_detector()
     K = camera_matrix(F_PX, SIZE[0], SIZE[1])
+    pan, tilt, source = camera_mount()
+    print(f"camera mount: pan {pan:.1f} deg left, tilt {tilt:.1f} deg down, from {source}")
     view = LiveView(mat=mat)                     # for the phone page. Off when run over SSH
+    start_xy = mat["start"]                      # --no-start-check: trust mat.json, as before
     if not args.no_start_check:
         # Localize before you move: before the gyro calibration and Foxglove wait, so a bad start fails fast.
-        ok, msg = start_check(cam, det, K, mm, mat["start"], h0, view=view)
+        ok, msg, start_xy = start_check(cam, det, K, mm, mat["start"], h0, view=view, faint_det=faint_det)
         print(msg)
         if not ok:
             cam.stop()
@@ -297,7 +390,7 @@ def run(px, args):
         # The server only lives while this script runs, so connect Foxglove BEFORE the car drives.
         input("Connect Foxglove to ws://picarx.local:8765 now, then press Enter (car must sit still)...")
     head = make_heading(not args.no_imu, h0)
-    kf = KalmanFilter(mat["start"], np.eye(2) * P0_M ** 2)
+    kf = KalmanFilter(start_xy, np.eye(2) * P0_M ** 2)
     gate = MarkerGate(mm, F_PX, SIDE_M, enabled=not getattr(args, "no_gate", False))
     if not gate.enabled:
         print("NO GATE: every marker is trusted, even a moved one.")
@@ -318,24 +411,25 @@ def run(px, args):
     log_path = runs / time.strftime("run-%Y%m%d-%H%M%S.csv")
     log = csv.writer(open(log_path, "w", newline=""))
     log.writerow(["t", "phase", "x", "y", "buffer_m", "heading_deg", "heading_sigma_deg",
-                  "n_seen", "used", "backsight", "ultrasonic_cm", "loop_ms", "imu_age_ms", "cpu_c", "nis", "rejected"])
+                  "n_seen", "used", "backsight", "ultrasonic_cm", "loop_ms", "imu_age_ms", "cpu_c", "nis", "rejected", "img_age_ms"])
 
     phase, reason, h_turn0, t_turn0, frames = "straight", "", None, None, 0
     lane_y = mat["start"][1]                    # drive along the start line's y
     sonar_ok = sonar_n = slow = 0
     spoof_seen = spoof_used = 0                 # Act 3: how often was the moved marker seen, and trusted?
     sightings = dict.fromkeys(sorted(mm), 0)     # frames in which each marker was seen
+    faint_sightings = dict.fromkeys(sorted(mm), 0)   # ...only by the second, fainter-edge look
     kept = [] if getattr(args, "save_frames", False) else None
     covered_seen, last_fix_x = 0, None          # Act 2: did a covered marker leak through? where was the last fix?
     loop_ms_max = 0.0
     wd = Watchdog(px)
-    t0 = t_prev = time.time()
+    t0 = t_prev = last_now = time.time()
     px.set_dir_servo_angle(0)
     px.forward(POWER)
     wd.start()
     try:
         while phase != "stopped":
-            frame = cam.capture_array()
+            frame, stamp = grab(cam)
             wd.kick()
             if wd.tripped:                       # motors already off; don't predict motion we didn't make
                 reason = wd.tripped
@@ -343,6 +437,7 @@ def run(px, args):
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             now = time.time()
             dt, t_prev = now - t_prev, now
+            last_now = now                       # the time the filter's position is for (logging only)
             frames += 1
             loop_ms = dt * 1000
             loop_ms_max = max(loop_ms_max, loop_ms) if frames > 1 else 0.0   # 1st pass includes start-up
@@ -359,6 +454,11 @@ def run(px, args):
             seen = [to_car_frame(o) for o in measure(gray, det, K, SIDE_M) if o["id"] in mm]
             for i in {o["id"] for o in seen}:
                 sightings[i] += 1
+            if not seen:                         # nothing: look again at the same image, fainter edges allowed
+                seen = [dict(to_car_frame(o), faint=True)          # faint: fix_noise uses SIGMA_PX_FAINT
+                        for o in measure(gray, faint_det, K, SIDE_M) if o["id"] in mm]
+                for i in {o["id"] for o in seen}:
+                    faint_sightings[i] += 1
             if kept is not None and len(kept) < MAX_SAVED_FRAMES:
                 kept.append((float(kf.x[0]), gray, sorted(o["id"] for o in seen)))
             #    but first the gate: a moved marker must not touch the heading or the position
@@ -377,6 +477,7 @@ def run(px, args):
 
             # 3. position update from each trusted marker
             sigma_angle = float(np.hypot(1.0, np.degrees(np.sqrt(var))))   # 1 deg bearing + heading doubt
+            img_age = image_age_ms(stamp)            # how old this image is as its markers go into the filter
             used = fuse_markers(kf, trusted, mm, h, F_PX, SIDE_M, sigma_angle_deg=sigma_angle)
             covered_seen += sum(o["id"] in covered for o in seen)
             spoof_seen += sum(o["id"] in spoofed for o in seen)
@@ -431,7 +532,7 @@ def run(px, args):
                    len(seen), " ".join(map(str, used)), "" if z is None else round(float(np.degrees(z)), 2),
                    round(dist, 1), round(loop_ms, 1), round(imu_age * 1000, 1), cpu_temp_c(),
                    " ".join(f"{i}:{n:.1f}" for i, n in gate.last_nis.items()),
-                   " ".join(map(str, sorted(gate.distrusted)))]
+                   " ".join(map(str, sorted(gate.distrusted))), "" if img_age is None else round(img_age, 1)]
             log.writerow(row)
             view.offer(frame, seen, gate.distrusted, kf, h, phase=phase, off_m=round(buffer, 3))
             print(f"\r{phase:8s} x {kf.x[0]:.2f} y {kf.x[1]:.2f}  buffer {buffer*100:4.1f} cm  "
@@ -444,8 +545,10 @@ def run(px, args):
                                  "used": used, "n_seen": len(seen), "rejected": sorted(gate.distrusted)})
     finally:
         wd.disarm()
+        t_stop = time.time()
         px.stop()
         px.set_dir_servo_angle(0)
+        coast = log_after_stop(px, log_path.with_name(log_path.stem + "-after-stop.csv"), t_stop)
         cam.stop()
         head.stop()
         view.close(phase="stopped", reason=reason or "Ctrl+C")
@@ -455,7 +558,12 @@ def run(px, args):
               f"gyro {head.hz:.0f} Hz   log {log_path.name}")
         print(f"health: slowest loop {loop_ms_max:.0f} ms, {slow} passes over {SLOW_LOOP_MS} ms, "
               f"ultrasonic echoes {sonar_ok}/{sonar_n}, CPU {cpu_temp_c()} C")
-        print(f"markers seen, in {frames} frames: " + ", ".join(f"ID {i} x{n}" for i, n in sightings.items()))
+        echoes = [cm for _, cm in coast if cm > 0]
+        print(f"after the stop: command sent {(t_stop - last_now) * 1000:.0f} ms after the last frame's time "
+              f"({(t_stop - last_now) * SPEED_MPS * 100:.1f} cm at SPEED_MPS); {len(coast)} ultrasonic readings in "
+              f"{COAST_S:.0f} s, " + (f"{echoes[0]:.1f} -> {echoes[-1]:.1f} cm" if echoes else "no echo"))
+        print(f"markers seen, in {frames} frames: " + ", ".join(f"ID {i} x{n}" for i, n in sightings.items())
+              + "   + fainter edges: " + ", ".join(f"ID {i} x{n}" for i, n in faint_sightings.items()))
         if kept:
             save_frames(log_path.with_name(log_path.stem + "-frames"), kept)
         if last_fix_x is not None:
@@ -493,6 +601,8 @@ def main():
                     help=f"longest camera exposure allowed (default {SHUTTER_MS}; 0 = automatic)")
     ap.add_argument("--save-frames", action="store_true",
                     help="save the run's camera images to demo/runs/run-<time>-frames/")
+    ap.add_argument("--denoise", choices=["on", "off"], default="on",
+                    help="camera noise reduction (default on)")
     args = ap.parse_args()
 
     if not args.skip_doctor:
@@ -503,8 +613,7 @@ def main():
 
     from picarx import Picarx
     px = Picarx()
-    px.set_cam_pan_angle(PAN_SETTING)
-    px.set_cam_tilt_angle(TILT_SETTING)
+    aim_camera(px)
     try:
         if args.speed_test:
             speed_test(px, args.speed_test)

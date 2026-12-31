@@ -19,10 +19,13 @@ PAN_SETTING = -25
 TILT_SETTING = -20
 PAN_LEFT_DEG = -PAN_SETTING      # how far the camera looks LEFT of the car's nose (CCW +)
 TILT_DOWN_DEG = -TILT_SETTING    # how far it looks DOWN from level (+20)
-# [Unverified] the servo setting is taken as the true angle. If fixes come out rotated or
-# too long/short, check the real angles with a protractor.
+# [Unverified] the servo setting is taken as the true angle. calibrate.py measures the real
+# angles from the mat's markers and saves them to calib.json; to_car_frame() uses those when
+# they exist (camera_mount() below), these constants otherwise.
 
 MAT_FILE = Path(__file__).parent / "mat.json"
+CALIB_FILE = Path(__file__).parent / "calib.json"          # calibrate.py writes it (PASS only)
+NUDGE_FILE = Path(__file__).parent / "camera_nudge.json"   # calibrate.py --nudge writes it: hidden test offset
 
 
 def load_mat(path=MAT_FILE):
@@ -32,12 +35,72 @@ def load_mat(path=MAT_FILE):
     return cfg
 
 
-def to_car_frame(obs, pan_left_deg=PAN_LEFT_DEG, tilt_down_deg=TILT_DOWN_DEG):
+def load_nudge():
+    """The hidden test nudge {pan, tilt, ...} from calibrate.py --nudge, or None. Only aim_camera()
+    and calibrate.py's reveal (after saving) read it. The solver never does."""
+    try:
+        return json.loads(NUDGE_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def aim_camera(px, pan=PAN_SETTING, tilt=TILT_SETTING, nudge=None):
+    """The ONE way mat scripts aim the camera: the servo setting plus the hidden nudge, if any.
+    nudge=(pan, tilt) overrides the file (calibrate.py --nudge uses it while it tries offsets).
+    Prints nothing, so the nudge stays hidden."""
+    if nudge is None:
+        n = load_nudge() or {}
+        nudge = (float(n.get("pan", 0.0)), float(n.get("tilt", 0.0)))
+    px.set_cam_pan_angle(pan + nudge[0])
+    px.set_cam_tilt_angle(tilt + nudge[1])
+
+
+def load_calib():
+    """calib.json as a dict, or None if there isn't a readable one."""
+    try:
+        return json.loads(CALIB_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+_mount_cache = {"key": None, "value": None}
+
+
+def camera_mount():
+    """(pan_left_deg, tilt_down_deg, source): where the camera really points at the mat pose.
+
+    calib.json if it exists and was measured at today's PAN_SETTING/TILT_SETTING, otherwise the
+    servo constants. Read when called (not at import) and again whenever the file changes, so a
+    new calibration counts without restarting anything."""
+    try:
+        st = CALIB_FILE.stat()
+        key = (str(CALIB_FILE), st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        return PAN_LEFT_DEG, TILT_DOWN_DEG, "servo settings (no calib.json)"
+    if _mount_cache["key"] != key:
+        c = load_calib()
+        if c is None:
+            value = (PAN_LEFT_DEG, TILT_DOWN_DEG, "servo settings (calib.json unreadable)")
+        elif (c.get("pan_setting"), c.get("tilt_setting")) != (PAN_SETTING, TILT_SETTING):
+            value = (PAN_LEFT_DEG, TILT_DOWN_DEG,
+                     f"servo settings (calib.json was for pan {c.get('pan_setting')}, tilt {c.get('tilt_setting')})")
+        else:
+            value = (float(c["pan_left_deg"]), float(c["tilt_down_deg"]), f"calib.json from {c.get('time', '?')}")
+        _mount_cache.update(key=key, value=value)
+    return _mount_cache["value"]
+
+
+def to_car_frame(obs, pan_left_deg=None, tilt_down_deg=None):
     """One observation from measure() -> the same dict in the car's level frame.
+    Angles left as None come from camera_mount() at call time (calib.json or the constants).
 
     1. Tilt: the camera's forward axis points down by t. Level forward = fwd*cos t - down*sin t.
     2. Pan: turn the (forward, left) pair by the pan angle, like any 2D rotation.
     """
+    if pan_left_deg is None or tilt_down_deg is None:
+        pan, tilt, _ = camera_mount()
+        pan_left_deg = pan if pan_left_deg is None else pan_left_deg
+        tilt_down_deg = tilt if tilt_down_deg is None else tilt_down_deg
     t, p = np.radians(tilt_down_deg), np.radians(pan_left_deg)
     fwd_level = obs["forward"] * np.cos(t) - obs.get("down", 0.0) * np.sin(t)
     left = obs["left"]

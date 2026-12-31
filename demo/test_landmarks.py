@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # repo root, for api.sim.kalman
 from api.sim.kalman import KalmanFilter                          # noqa: E402
-from landmarks import landmark_fix, fix_noise, fuse_markers, rotation  # noqa: E402
+from landmarks import landmark_fix, fix_noise, fuse_markers, rotation, SIGMA_PX_NORMAL  # noqa: E402
 
 F_PX, SIDE_M = 900.0, 0.07
 
@@ -101,7 +101,7 @@ def test_part2b_ellipse_points_at_the_marker_not_straight_ahead():
     R = fix_noise(obs(1.0, 1.0), 0.0, F_PX, SIDE_M)
     r = np.hypot(1, 1)
     along = np.array([1, 1]) / np.sqrt(2)
-    assert sig(R, along) == pytest.approx(r**2 * 0.5 / (F_PX * SIDE_M), rel=1e-6)
+    assert sig(R, along) == pytest.approx(r**2 * SIGMA_PX_NORMAL / (F_PX * SIDE_M), rel=1e-6)
 
 
 # ---------- Part 2c: fuse_markers ----------
@@ -116,7 +116,7 @@ def test_part2c_one_marker_pulls_estimate_to_fix():
     kf = fresh_kf()
     used = fuse_markers(kf, [obs(1.0, 0.0, 0)], MAP, 0.0, F_PX, SIDE_M)   # true camera (1, 1)
     assert used == [0]
-    assert np.allclose(kf.x, [1.0, 1.0], atol=0.01)
+    assert np.allclose(kf.x, [1.0, 1.0], atol=0.02)      # 4 px at 1 m = 4.7 cm along-sight doubt (Dec 30)
     assert np.trace(kf.P) < 0.01
 
 
@@ -142,3 +142,14 @@ def test_part2c_no_markers_changes_nothing():
     kf = fresh_kf()
     assert fuse_markers(kf, [], MAP, 0.0, F_PX, SIDE_M) == []
     assert np.allclose(kf.x, [0, 0])
+
+
+def test_fix_noise_sigma_px_by_sighting_kind():
+    """Dec 30 replay: single fixes scatter like 4 px (normal) and 5 px (fainter-edge look), not 0.5."""
+    import landmarks
+    assert landmarks.SIGMA_PX_NORMAL == 4.0 and landmarks.SIGMA_PX_FAINT == 5.0
+    o = obs(0.4, 0.0)
+    normal = fix_noise(o, 0.0, F_PX, SIDE_M)
+    faint = fix_noise(dict(o, faint=True), 0.0, F_PX, SIDE_M)
+    assert np.allclose(normal, fix_noise(o, 0.0, F_PX, SIDE_M, sigma_px=4.0))
+    assert np.allclose(faint, fix_noise(o, 0.0, F_PX, SIDE_M, sigma_px=5.0))

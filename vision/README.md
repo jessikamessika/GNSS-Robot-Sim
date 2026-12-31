@@ -2,7 +2,7 @@
 
 The car looks through its camera, finds pallets and says how sure it is. Forklifts are the second class: the model learns them now, and the car ignores them until you switch them on.
 
-**Status, Dec 30 2026:** tested on a computer with saved pictures and a stand-in camera. **Not yet run on the Pi.** The real pallet model isn't trained yet.
+**Status, Dec 31 2026:** pallet model trained (`models/pallet`, results in section 2). Tested on a computer with saved pictures and a stand-in camera. **Not yet run on the Pi.**
 
 | File | What it does |
 |---|---|
@@ -38,7 +38,18 @@ uv run --no-project vision/prepare_loco.py ~/vision-data/loco ~/vision-data/loco
 uv run vision/train.py ~/vision-data/loco-yolo/data.yaml --quick
 caffeinate -i uv run vision/train.py ~/vision-data/loco-yolo/data.yaml
 ```
-Expect 3,895 training and 1,202 test photos. The result lands in `vision/models/pallet`. Try it on your own photos:
+Expect 3,895 training and 1,202 test photos. The result lands in `vision/models/pallet`.
+
+The download (`dataset.zip`, 770 MB, from the "here" link under Data on the LOCO page) has the photos but not the box list. Save `rgb/loco-all-v1.json` from the LOCO GitHub repo into `~/vision-data/loco` as well.
+
+**First run, Dec 31 2026** (M5 MacBook Air, about 3.9 min per pass): stopped early after 23 passes, best at pass 15, 1.5 hours in all. On the test warehouse:
+```
+  pallet    finds 49% of them, right 70% of the time (AP50 0.57)
+  forklift  finds 30% of them, right 35% of the time (AP50 0.23)
+```
+Forklifts are weak: only 479 in the training photos, against 81,423 pallets.
+
+Try it on your own photos:
 ```bash
 uv run --with ncnn --with opencv-python-headless --with numpy --no-project vision/spot.py --model models/pallet --images ~/vision-data/my-photos
 ```

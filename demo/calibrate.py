@@ -49,7 +49,8 @@ MIN_STEADY_FRAMES = 5    # frames that saw every counted marker, for the repeata
 
 # PASS rule (tune after 3 real runs)
 RMS_PASS_PX = 1.5        # pixel error up to this: PASS
-RMS_FAIL_PX = 2.5        # ...up to this: PASS with a WARN. Above: FAIL
+RMS_FAIL_PX = 4.0        # ...up to this: PASS with a WARN. Above: FAIL. Was 2.5: too strict on an uneven mat (Dec 31).
+                         # Simulated uneven mats at 2.5-4 px: pan within 0.6 deg, tilt within 2.5 deg, ~0.3 cm of position
 REPEAT_MAX_DEG = 0.5     # frame-to-frame spread. Catches a shaky camera or a moving car. NOT accuracy
 ROLL_WARN_DEG = 2.0      # roll is reported only (to_car_frame uses pan + tilt): WARN above this
 HEIGHT_M = (0.05, 0.30)  # a camera height outside this is impossible on the PiCar-X
@@ -61,8 +62,8 @@ NUDGE_CHECK_FRAMES = 3
 
 # Checked in test_calibrate.py (test_marker_position_error_vs_pan): markers 0 + 1 only, random 2 mm errors.
 POS_ERR_LINE = "2 mm of marker position error is about 0.6 degrees of pan (simulated)"
-PARK_LINE = ("Park the car in the start box, pushed against a straight edge (a ruler, a book) laid parallel to "
-             "the mat's long edge. Pan is measured against the mat, so a crooked car = a wrong pan.")
+PARK_LINE = ("Park the car in the start box with both right wheels (front and rear) on the box's lower edge, so it "
+             "points straight along the mat. Pan is measured against the mat, so a crooked car = a wrong pan.")
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 

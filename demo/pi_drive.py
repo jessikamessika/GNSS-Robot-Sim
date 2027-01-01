@@ -63,6 +63,7 @@ ULTRASONIC_STOP_CM = 15  # hard backup stop
 HOLD_GAIN = 2.0          # lane hold: degrees of steering per degree of heading error [My read: tune]
 LANE_GAIN = 1.5          # lane hold: radians of heading correction per metre off the lane line
 HOLD_MAX_DEG = 15        # lane hold never steers harder than this
+LANE_SHIFT_MAX_M = 0.04  # lane line may follow the parked car this far off mat "start" y, so the route still meets the red zone
 P0_M = 0.02              # start-box placement doubt, 1 sigma
 Q_POS = 0.02             # m per sqrt(s): speed error, wheel slip. Speed sd 0.007 m/s over ~3 s -> ~0.012; 0.02 adds margin [My read]
 K_SIGMA = 3.0            # safety buffer = K_SIGMA x long-axis sigma
@@ -157,6 +158,14 @@ def make_heading(use_imu, h0):
     th = HeadingThread(imu, tracker)
     th.start()
     return th
+
+
+def lane_line(start_y, mat_y):
+    """The y the lane hold drives along: where the car was really parked, so it doesn't steer sideways at once.
+
+    Dec 31: parked 2 cm right of the mat's start line, every drive swung about 5 deg left at the start.
+    Kept within LANE_SHIFT_MAX_M of the mat's line: further off, a straight drive could pass beside the red zone."""
+    return float(np.clip(start_y, mat_y - LANE_SHIFT_MAX_M, mat_y + LANE_SHIFT_MAX_M))
 
 
 def check_start_pose(seen, mm, start_xy, h0, pos_tol=None, heading_tol_deg=None):
@@ -414,7 +423,7 @@ def run(px, args):
                   "n_seen", "used", "backsight", "ultrasonic_cm", "loop_ms", "imu_age_ms", "cpu_c", "nis", "rejected", "img_age_ms"])
 
     phase, reason, h_turn0, t_turn0, frames = "straight", "", None, None, 0
-    lane_y = mat["start"][1]                    # drive along the start line's y
+    lane_y = lane_line(start_xy[1], mat["start"][1])   # drive straight on from where the car was parked
     sonar_ok = sonar_n = slow = 0
     spoof_seen = spoof_used = 0                 # Act 3: how often was the moved marker seen, and trusted?
     sightings = dict.fromkeys(sorted(mm), 0)     # frames in which each marker was seen

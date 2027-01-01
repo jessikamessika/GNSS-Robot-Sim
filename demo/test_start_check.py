@@ -250,3 +250,61 @@ def test_run_starts_the_filter_at_the_measured_start(monkeypatch):
 
 def test_run_without_start_check_starts_at_the_mat_start(monkeypatch):
     assert np.allclose(run_start(monkeypatch, True, START + [0.03, -0.02]), START)
+
+
+# ---- Dec 31: the lane line follows the parked car, so it doesn't swing left at the start ----
+
+def test_lane_line_follows_the_parked_car():
+    from pi_drive import lane_line
+    assert np.isclose(lane_line(0.231, 0.254), 0.231)
+
+
+def test_lane_line_always_meets_the_red_zone():
+    """Even parked as far off as the start check allows, a car on its lane line must still stop for the red zone."""
+    from pi_drive import LANE_SHIFT_MAX_M, START_POS_M, lane_line
+    from safety import must_stop
+    surest = np.eye(2) * 1e-8                                     # the smallest buffer there is (2 cm)
+    for off in (-START_POS_M, START_POS_M):
+        y = lane_line(START[1] + off, START[1])
+        assert np.isclose(abs(y - START[1]), LANE_SHIFT_MAX_M)
+        assert must_stop([MAT["red_line_x"] - 0.01, y], surest, MAT["red_zone"])[0]
+
+
+def first_steer(monkeypatch, tmp_path, where):
+    """Run pi_drive.run() up to the lane hold's first steering command; return it in degrees."""
+    import pi_drive
+
+    class Done(Exception):
+        pass
+
+    class Car:
+        driving, steer = False, None
+        def forward(self, power): self.driving = True
+        def stop(self): self.driving = False
+        def get_distance(self): return 100
+        def set_dir_servo_angle(self, a):
+            if self.driving:
+                self.steer = a
+                raise Done
+
+    cam, car = ShadeCam(), Car()
+    cam.stop = lambda: None
+    seen = [dict(o, range=float(np.hypot(o["forward"], o["left"])),
+                 bearing_deg=float(np.degrees(np.arctan2(o["left"], o["forward"])))) for o in sightings(where, 0, (0, 1))]
+    head = types.SimpleNamespace(snapshot=lambda: (0.0, np.radians(1.0) ** 2), backsight=lambda z, v: None,
+                                 stop=lambda: None, hz=0.0)
+    for name, fake in {"open_camera": lambda **_: cam, "make_detector": lambda: "normal",
+                       "make_faint_detector": lambda: "faint", "to_car_frame": lambda o: o,
+                       "measure": lambda g, det, *_: seen if det == "normal" else [],
+                       "make_heading": lambda use_imu, h0: head, "battery_volts": lambda: 8.0,
+                       "START_CHECK_S": 0.05, "COAST_S": 0.0, "__file__": str(tmp_path / "pi_drive.py")}.items():
+        monkeypatch.setattr(pi_drive, name, fake)
+    try:
+        pi_drive.run(car, types.SimpleNamespace(no_stream=True, no_imu=False, no_start_check=False, mode="stop"))
+    except Done:
+        pass
+    return car.steer
+
+
+def test_run_parked_off_the_line_does_not_steer_at_once(monkeypatch, tmp_path):
+    assert abs(first_steer(monkeypatch, tmp_path, START + [0.0, -0.023])) < 0.5    # was -4 deg (left)

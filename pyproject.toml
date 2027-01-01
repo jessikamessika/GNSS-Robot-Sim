@@ -3,6 +3,8 @@ name = "gnss-robot-sim"
 version = "0.1.0"
 description = "GNSS + odometry Kalman filter localization with an uncertainty-aware safety stop, simulated on a real San Francisco construction detour"
 readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [
     { name = "jessikamessika", email = "jess.jm.zhang@gmail.com" }
 ]

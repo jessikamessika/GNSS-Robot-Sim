@@ -17,7 +17,7 @@ setup(
     maintainer='root',
     maintainer_email='root@todo.todo',
     description='TODO: Package description',
-    license='TODO: License declaration',
+    license='AGPL-3.0-only',
     extras_require={
         'test': [
             'pytest',

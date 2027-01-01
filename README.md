@@ -128,4 +128,11 @@ uv run python demo/handheld.py           # webcam marker demo (print demo/marker
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Copyright (c) 2026 Jess M. Zhang
+
+[AGPL-3.0](LICENSE). You can use, change and sell this, but if you share it, or let people use a modified version over a network, you have to offer them the full source under the same license.
+
+- **Why AGPL:** the pallet detector in `vision/` is trained with [Ultralytics YOLO](https://www.ultralytics.com/license), which is AGPL-3.0, and so are the models it produces.
+- **Earlier versions:** my code up to commit `d6d10c3` (Dec 31 2026) was released under MIT, and those copies stay MIT. The YOLO models on the `pallet-spotter` branch were always AGPL-3.0.
+- **The car's libraries** aren't included here: SunFounder's `picar-x` and `robot-hat` have their own GPL licenses.
+- The ROS 2 template tests in `ros2_ws/src/sim_bridge/test/` keep their Apache-2.0 headers.

@@ -22,6 +22,10 @@ hidden while the car drives. Taking the marker out of view is what stops the car
 Live view: the script that has the camera leaves its latest picture + position in VIEW_FILE (see
 live_view.py), and the page asks for it a few times a second. The heartbeat goes first: while a beat
 isn't getting through, the page asks for no pictures. No stop depends on the view.
+
+Result card: a script that prints one line "@card {json}" gets a big coloured box at the top of the page
+instead of a line in the log: {"status": "pass" / "warn" / "fail", "title": "...", "rows": [[label, value]],
+"notes": ["..."]}. Scripts only print it when PICAR_REMOTE is set. calibrate.py uses it.
 """
 import argparse
 import json
@@ -47,6 +51,9 @@ CLOCK_FIX_S = 120        # Pi clock this far from the phone's = set it from the 
 SIGINT_WAIT_S = 3.0      # STOP: wait this long after Ctrl+C before force-killing
 LINK_LOST_S = 1.0        # drives only: this long without a heartbeat from the phone = stop the car
 VIEW_FILE = str(Path("/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()) / "picar-view")   # in memory
+CALIB_FILE, NUDGE_FILE = DEMO / "calib.json", DEMO / "camera_nudge.json"     # same files as car_frame.py
+CALIB_OLD_S = 3600       # older than this: the page says calibrate again (Dec 31: the camera slipped 6 deg in an hour)
+CARD = "@card "          # a script's output line that starts like this is a result card, not text
 HW_DEVICES = ("/dev/gpiochip", "/dev/video", "/dev/media")   # motors/servos (lgpio) and camera
 
 # Small jobs that aren't scripts in demo/. Run inside the child shim below.
@@ -61,6 +68,10 @@ SNIPPETS = {
 # key: (button label, command). "py" commands run through the child shim; "sh" commands run as-is.
 ACTIONS = {
     "doctor":      ("Preflight check", ("py", ["demo/doctor.py"])),
+    "calibrate":   ("Calibrate camera", ("py", ["demo/calibrate.py", "--yes"])),
+    "bump":        ("Bump the camera (hidden test)", ("py", ["demo/calibrate.py", "--yes", "--nudge"])),
+    "bump_end":    ("End bump test", ("py", ["demo/calibrate.py", "--end-nudge"])),
+    "calib_check": ("Check calibration (saves nothing)", ("py", ["demo/calibrate.py", "--yes", "--no-save"])),
     "drive":       ("Drive: turn onto Larkin", ("py", ["demo/pi_drive.py", "--no-stream"])),
     "drive_stop":  ("Drive: stop before the red line", ("py", ["demo/pi_drive.py", "--mode", "stop", "--no-stream"])),
     # Blind: no markers needed, drives the mat route from memory. The camera must still open.
@@ -79,11 +90,14 @@ ACTIONS = {
     "poweroff":    ("Shut down Pi", ("sh", ["sudo", "-n", "/usr/sbin/poweroff"])),
     "free":        ("Free the car (stop other scripts)", ("free", [])),
 }
-MAIN = ["doctor", "drive", "drive_stop", "drive_nomat", "follow", "sonar"]
+MAIN = ["doctor", "calibrate", "bump", "bump_end", "drive", "drive_stop", "drive_nomat", "follow", "sonar"]
 DRIVES = {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox", "follow", "sonar"}   # these need the heartbeat
 NO_HEARTBEAT = {"follow"}      # ...except these: they stop by themselves when the marker is out of view
-LIVE = DRIVES | {"markers"}    # these fill the live view
-MORE = ["markers", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
+LIVE = DRIVES | {"markers", "calibrate", "bump", "calib_check"}    # these fill the live view
+CALIB = {"calibrate", "bump", "bump_end", "calib_check"}           # these end with a result card
+MAT_DRIVES = {k for k in DRIVES if ACTIONS[k][1][1][0] == "demo/pi_drive.py"}   # these trust the calibration
+SMALL = {"bump", "bump_end"}   # main buttons drawn smaller
+MORE = ["markers", "calib_check", "battery", "straight", "doctor_quick", "drive_noimu", "drive_fox", "stream",
         "free", "git_pull", "reboot", "poweroff"]
 CONFIRM = {"free", "git_pull", "reboot", "poweroff"}
 BUSY_HINT = "HINT: another program has the car. Press More -> Free the car (or Reboot Pi), then try again."
@@ -221,6 +235,28 @@ def read_view(path, after=""):
     return None if str(seq) == after else (body, max(0, int(time.monotonic() * 1000) - seq))
 
 
+def calib_state(now=None):
+    """What the page says under the Calibrate button: {text, warn, bumped, blocked}. Never how big the bump is."""
+    bumped = NUDGE_FILE.exists()
+    try:
+        c = json.loads(CALIB_FILE.read_text())
+        age = (time.time() if now is None else now) - time.mktime(time.strptime(c["time"], "%Y-%m-%d %H:%M:%S"))
+        points = f"camera points {c['pan_left_deg']:.1f}° left, {c['tilt_down_deg']:.1f}° down"
+        found = not bumped or CALIB_FILE.stat().st_mtime >= NUDGE_FILE.stat().st_mtime       # same test as doctor.py
+    except (OSError, ValueError, KeyError, TypeError):
+        c, found = None, not bumped
+    if not found:
+        return {"text": "Camera bumped, not calibrated since. Driving on the mat is blocked until you calibrate.",
+                "warn": True, "bumped": bumped, "blocked": True}
+    if c is None:
+        return {"text": "Never calibrated: drives use the servo settings.", "warn": True, "bumped": bumped, "blocked": False}
+    when = "just now" if age < 90 else f"{age / 60:.0f} min ago" if age < 5400 else \
+        f"{age / 3600:.0f} h ago" if age < 172800 else f"{age / 86400:.0f} days ago"
+    old = age > CALIB_OLD_S
+    return {"text": f"Calibrated {when}: {points}." + (" Calibrate again before a demo." if old else ""),
+            "warn": old, "bumped": bumped, "blocked": False}
+
+
 class Job:
     """The one script running now (or the last one), with its output."""
 
@@ -235,6 +271,7 @@ class Job:
         self.lines = deque(maxlen=MAX_LINES)
         self.cur = ""               # line being printed now (pi_drive rewrites it with \r)
         self.overwrite = False
+        self.card = None            # the result card the script sent, if any
         self.exit = None
         self.started = None
         self.client = None          # the page whose heartbeat this drive depends on (None = no check)
@@ -250,13 +287,15 @@ class Job:
         with self.lock:
             if self.running():
                 return False, f"{ACTIONS[self.key][0]} is still running: press STOP first"
+            if key in MAT_DRIVES and calib_state()["blocked"]:
+                return False, "The camera was bumped. Tap Calibrate camera first, or End bump test."
             label, (kind, argv) = ACTIONS[key]
             if kind == "py":
                 holders = self.holders_fn()
                 if holders:
                     return False, f"The car is in use by {describe(holders)}. Stop it there, or More -> Free the car."
             self.lines.clear()
-            self.cur, self.overwrite, self.exit = "", False, None
+            self.cur, self.overwrite, self.exit, self.card = "", False, None, None
             self.key, self.started = key, time.time()
             self.lines.append(f"$ {' '.join(argv)}")
             env = dict(os.environ, PYTHONUNBUFFERED="1", PICAR_REMOTE="1")
@@ -297,7 +336,7 @@ class Job:
         holders = self.holders_fn()
         lines = free_car(holders, motors_off_fn=self.motors_off_fn)   # outside the lock: can take seconds
         with self.lock:
-            self.key, self.exit = key, 0
+            self.key, self.exit, self.card = key, 0, None
             self.lines.clear()
             self.lines.extend(["$ free the car", *lines])
         return True, "freed the car" if holders else "nothing to free"
@@ -311,7 +350,7 @@ class Job:
         code = proc.wait()
         with self.lock:
             if self.cur:
-                self.lines.append(self.cur)
+                self._line(self.cur)
                 self.cur = ""
             self.exit = code
             if code and any("GPIO busy" in ln or "Device or resource busy" in ln for ln in self.lines):
@@ -322,13 +361,25 @@ class Job:
         with self.lock:
             for piece in re.split(r"(\r\n|\n|\r)", text):
                 if piece in ("\n", "\r\n"):
-                    self.lines.append(self.cur)
+                    self._line(self.cur)
                     self.cur, self.overwrite = "", False
                 elif piece == "\r":
                     self.overwrite = True          # next text replaces this line (progress line)
                 elif piece:
                     self.cur = piece if self.overwrite else self.cur + piece
                     self.overwrite = False
+
+    def _line(self, line):
+        """One finished line of output: a result card, or text for the log."""
+        if line.startswith(CARD):
+            try:
+                card = json.loads(line[len(CARD):])
+                if isinstance(card, dict) and card.get("title"):
+                    self.card = card
+                    return
+            except ValueError:
+                pass                       # not a card after all: show it as text
+        self.lines.append(line)
 
     def send(self, text):
         """Type a line into the running script (e.g. Enter for 'press Enter', or a distance)."""
@@ -376,10 +427,11 @@ class Job:
 
     def state(self):
         with self.lock:
-            lines = list(self.lines) + ([self.cur] if self.cur else [])
+            lines = list(self.lines) + ([self.cur] if self.cur and not self.cur.startswith(CARD) else [])
             return {"running": self.running(), "key": self.key,
                     "label": ACTIONS[self.key][0] if self.key else None,
-                    "exit": self.exit, "lines": lines, "pi_time": time.time()}
+                    "exit": self.exit, "lines": lines, "pi_time": time.time(),
+                    "card": self.card, "calib": calib_state()}
 
 
 def motors_off():
@@ -415,8 +467,14 @@ pre{background:#000;color:#9f9;font-size:12px;padding:8px;border-radius:8px;heig
 details summary{font-size:16px;padding:10px 0;color:#bbb}
 #live{margin-bottom:10px}#live summary{padding:4px 0 8px}#cam{display:block;width:100%;aspect-ratio:4/3;background:#000;border-radius:8px 8px 0 0}
 #map{display:block;width:100%;background:#1b1f27}#est{background:#1b1f27;border-radius:0 0 8px 8px;padding:6px 10px 9px;font-size:15px;line-height:1.4}
+#card{border-radius:12px;padding:12px 14px;margin-bottom:10px;background:#333;border-left:10px solid #888}
+#card.pass{background:#12381f;border-color:#3d6}#card.warn{background:#3b2c0c;border-color:#fb5}#card.fail{background:#451616;border-color:#f55}
+#card b{display:block;font-size:22px;line-height:1.2;margin-bottom:6px}#card .r{display:flex;gap:10px;font-size:16px;padding:3px 0}
+#card .r span:first-child{flex:0 0 36%;color:#bcc}#card p{font-size:14px;line-height:1.35;color:#ccc;margin:6px 0 0}
+#cal{font-size:14px;color:#9c9;margin:0 2px 8px}#cal.warn{color:#fb5}
 #est small{color:#9ab}#est b.bad{color:#f77}#live.old #cam{opacity:.45}#age.ok{color:#5d8}#age.bad{color:#fb5}</style></head><body>
 <h1>PiCar-X remote</h1><div id="st">connecting...</div>
+<div id="card" hidden></div>
 <details id="live" open hidden><summary>Live view <span id="age"></span></summary>
 <img id="cam" alt=""><canvas id="map"></canvas><div id="est"></div></details>
 %MAIN%
@@ -426,14 +484,14 @@ details summary{font-size:16px;padding:10px 0;color:#bbb}
 <details><summary>More</summary>%MORE%</details>
 <button id="stop" onclick="stopJob()">STOP</button>
 <script>
-const CONFIRM=%CONFIRM%,LIVE=%LIVE%;let busy=false,lastLen=-1,job=null,lines=[],beatOk=true;
+const CONFIRM=%CONFIRM%,LIVE=%LIVE%,CALIB=%CALIB%;let busy=false,lastLen=-1,job=null,lines=[],beatOk=true;
 const ME=Math.random().toString(36).slice(2)+Date.now().toString(36);
 // Heartbeat: one request at a time, given up after 250 ms so a lost packet can't block the next one.
 async function beat(){if(!document.hidden){const c=new AbortController(),t=setTimeout(()=>c.abort(),250);
 try{await fetch('/api/beat',{method:'POST',body:JSON.stringify({client:ME}),signal:c.signal});beatOk=true}catch(e){beatOk=false}clearTimeout(t)}
 setTimeout(beat,150)}
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
-async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k,client:ME});note(r.msg);if(LIVE.includes(k))scrollTo(0,0)}
+async function run(k,label){if(CONFIRM.includes(k)&&!confirm(label+'?'))return;const r=await post('/api/run',{key:k,client:ME});note(r.msg);if(LIVE.includes(k)||CALIB.includes(k))scrollTo(0,0)}
 async function stopJob(){note('stopping...');const r=await post('/api/stop');note(r.msg)}
 async function send(){const t=document.getElementById('txt');const r=await post('/api/input',{text:t.value});t.value='';note(r.msg)}
 let noteT=0;function note(m){document.getElementById('st').textContent=m;noteT=Date.now()}
@@ -441,8 +499,18 @@ async function poll(){try{const s=await (await fetch('/api/state')).json();const
 const atEnd=log.scrollTop+log.clientHeight>=log.scrollHeight-30;const txt=s.lines.join('\\n');
 if(txt.length!==lastLen||log.textContent!==txt){log.textContent=txt;lastLen=txt.length;if(atEnd)log.scrollTop=log.scrollHeight}
 busy=s.running;job=s.key;lines=s.lines;document.querySelectorAll('button.job').forEach(b=>b.disabled=busy);
+showCard(s.card||(CALIB.includes(job)&&!busy&&s.exit!=null?{status:'fail',title:'No result',rows:[],
+notes:[s.exit===130||s.exit===-2?'It was stopped before the end. Tap the button again.':'The script ended early. The reason is in the log below.']}:null));
+el('cal').textContent=s.calib.text;el('cal').className=s.calib.warn?'warn':'';
+el('b-bump').hidden=s.calib.bumped;el('b-bump_end').hidden=!s.calib.bumped;
 if(Date.now()-noteT>4000)document.getElementById('st').textContent=s.running?('running: '+s.label):(s.label?('idle (last: '+s.label+', exit '+s.exit+')'):'idle')
 }catch(e){document.getElementById('st').textContent='no connection to the car'}setTimeout(poll,700)}
+// Result card (pass / warn / fail). Redrawn only when it changes.
+let cardNow='';function showCard(c){const t=JSON.stringify(c);if(t===cardNow)return;cardNow=t;const e=el('card');e.textContent='';e.hidden=!c;if(!c)return;
+const add=(to,tag,txt)=>{const n=document.createElement(tag);n.textContent=txt;to.append(n);return n};
+e.className=c.status;add(e,'b',c.title);
+for(const[k,v]of c.rows||[]){const r=add(e,'div','');r.className='r';add(r,'span',k);add(r,'span',v)}
+for(const n of c.notes||[])add(e,'p',n)}
 // Live view. One picture at a time, so late ones can't pile up, and none while the heartbeat isn't getting
 // through: the heartbeat keeps the car driving, the picture is only for looking.
 const el=i=>document.getElementById(i);let seq='',newAt=0,lag=0,view=null,camUrl='';
@@ -500,11 +568,14 @@ post('/api/clock',{epoch_s:Date.now()/1000}).then(r=>note(r.msg)).catch(()=>{});
 def render_page():
     def buttons(keys, cls):
         return "\n".join(
-            f'<button class="job {cls}" onclick="run(\'{k}\',\'{ACTIONS[k][0]}\')">{ACTIONS[k][0]}</button>'
+            f'<button id="b-{k}" class="job {"more" if k in SMALL else cls}" '
+            f'onclick="run(\'{k}\',\'{ACTIONS[k][0]}\')">{ACTIONS[k][0]}</button>'
+            + ('<div id="cal"></div>' if k == "calibrate" else "")
             for k in keys)
     more = buttons([k for k in MORE if k not in CONFIRM], "more") + buttons([k for k in MORE if k in CONFIRM], "warn")
     return (PAGE.replace("%MAIN%", buttons(MAIN, "")).replace("%MORE%", more)
-            .replace("%CONFIRM%", json.dumps(sorted(CONFIRM))).replace("%LIVE%", json.dumps(sorted(LIVE))))
+            .replace("%CONFIRM%", json.dumps(sorted(CONFIRM))).replace("%LIVE%", json.dumps(sorted(LIVE)))
+            .replace("%CALIB%", json.dumps(sorted(CALIB))))
 
 
 def make_handler(job, motors_off_fn=motors_off, clock_fn=set_clock):

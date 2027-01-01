@@ -9,7 +9,11 @@ Run over SSH on the car, from the repo root (`sudo -v` first: Picarx() can promp
   python3 demo/calibrate.py --no-save   measure and print only (re-park and compare pan)
   python3 demo/calibrate.py --nudge     test: measure a baseline, then turn the camera by a hidden
                                         4-8 deg. The next calibrate.py run has to find it.
+  python3 demo/calibrate.py --end-nudge end the test: camera back, calibration from just before the nudge back
   python3 demo/calibrate.py --reset     delete calib.json and the nudge: back to the servo constants
+  python3 demo/calibrate.py --yes       don't wait for Enter (the phone page's Calibrate button uses this)
+
+Started from the phone page (remote.py), it also sends live pictures (live_view.py) and a result card.
 
 How it works:
   1. ~10 still frames, marker corners found to a fraction of a pixel, averaged per marker.
@@ -36,7 +40,8 @@ import cv2
 import numpy as np
 
 import car_frame
-from car_frame import PAN_SETTING, TILT_SETTING, aim_camera, load_mat
+from car_frame import PAN_SETTING, TILT_SETTING, aim_camera, load_mat, to_car_frame
+from live_view import LiveView
 from markers import DICT, camera_matrix, marker_corners_3d
 from pi_see_markers import F_PX, SIDE_M, SIZE, open_camera
 from pi_drive import START_POS_M
@@ -59,6 +64,10 @@ F_WARN_FRAC = 0.05       # best-fit focal this far from F_PX: WARN (reported, ne
 NUDGE_DEG = (4.0, 8.0)   # --nudge size, per nudged axis
 NUDGE_TRIES = 10
 NUDGE_CHECK_FRAMES = 3
+
+SAME_DEG = 1.0           # angles this close to the last calibration: normal spread between two parkings
+MOVED_DEG = 2.0          # further than this: the camera has moved (or the car is parked at another angle)
+ORANGE = (0, 140, 255)   # BGR: where the old calibration expected the markers
 
 # Checked in test_calibrate.py (test_marker_position_error_vs_pan): markers 0 + 1 only, random 2 mm errors.
 POS_ERR_LINE = "2 mm of marker position error is about 0.6 degrees of pan (simulated)"
@@ -340,19 +349,155 @@ def turn_words(deg, pos, neg):
     return f"{abs(deg):.1f} deg {pos if deg >= 0 else neg}"
 
 
+def nudge_rows(pose, nudge):
+    """[(name, commanded, found, word for +, word for -)] for pan and tilt, in degrees from the baseline.
+    Servo pan/tilt NEGATIVE = left/down (Jess's car), so the signs flip."""
+    base = nudge["baseline"]
+    return [("pan ", -float(nudge.get("pan", 0.0)), pose["pan_left_deg"] - base["pan_left_deg"], "left", "right"),
+            ("tilt", -float(nudge.get("tilt", 0.0)), pose["tilt_down_deg"] - base["tilt_down_deg"], "down", "up")]
+
+
 def reveal_lines(pose, nudge):
     """After saving only: the commanded hidden nudge next to the change this calibration found,
-    both measured from the --nudge baseline. Servo pan/tilt NEGATIVE = left/down (Jess's car)."""
-    base = nudge["baseline"]
+    both measured from the --nudge baseline."""
     out = ["hidden nudge vs what I found (commanded nudge: the servo may not land exactly where it was told)"]
-    rows = [("pan ", -float(nudge.get("pan", 0.0)), pose["pan_left_deg"] - base["pan_left_deg"], "left", "right"),
-            ("tilt", -float(nudge.get("tilt", 0.0)), pose["tilt_down_deg"] - base["tilt_down_deg"], "down", "up")]
-    for name, cmd, found, pos, neg in rows:
+    for name, cmd, found, pos, neg in nudge_rows(pose, nudge):
         c = "not nudged" if cmd == 0 else turn_words(cmd, pos, neg)
         out.append(f"  {name}: commanded {c:15s} found {turn_words(found, pos, neg):15s} "
                    f"(difference {found - cmd:+.1f} deg)")
-    out.append("  python3 demo/calibrate.py --reset ends the test (deletes the nudge and calib.json).")
+    out.append("  python3 demo/calibrate.py --end-nudge ends the test (phone page: End bump test).")
     return out
+
+
+# ---- For the phone page: the result card and the picture ------------------------------------
+
+def expected_corners(pose, pan_left_deg, tilt_down_deg, mat, f_px=F_PX, side_m=SIDE_M, size=SIZE):
+    """{id: 4x2 pixels} where the mat's markers would appear if the camera pointed at these angles instead,
+    from the same spot. Markers that would be behind the camera are left out. Inverse of pose_from()."""
+    R, t = camera_rt(pose, pan_left_deg, tilt_down_deg, float(mat.get("start_heading_deg", 0.0)))
+    K, out = camera_matrix(f_px, size[0], size[1]), {}
+    for i in mat["markers"]:
+        obj, _ = stack_points({i: np.zeros((4, 2))}, mat["markers"], side_m)
+        cam = obj @ R.T + t
+        if cam[:, 2].min() > 0.02:
+            px = cam @ K.T
+            out[i] = px[:, :2] / px[:, 2:]
+    return out
+
+
+def camera_rt(pose, pan_left_deg, tilt_down_deg, h0_deg=0.0):
+    """Rotation and translation (mat -> camera) for the pose's position and roll, at the given pan and tilt."""
+    psi, t, r = np.radians(h0_deg + pan_left_deg), np.radians(tilt_down_deg), np.radians(pose["roll_deg"])
+    fwd = np.array([np.cos(t) * np.cos(psi), np.cos(t) * np.sin(psi), -np.sin(t)])
+    right0 = np.array([np.sin(psi), -np.cos(psi), 0.0])
+    down0 = np.cross(fwd, right0)
+    R = np.array([np.cos(r) * right0 + np.sin(r) * down0, -np.sin(r) * right0 + np.cos(r) * down0, fwd])
+    return R, -R @ np.array([pose["x_m"], pose["y_m"], pose["height_m"]])
+
+
+def misplaced_m(pose, old_pan, old_tilt, ids, mat):
+    """How far off the drive would place these markers if it still used the old angles (mean, metres on the
+    floor). The same to_car_frame() the drive uses, once with the old angles and once with the new ones."""
+    R, t = camera_rt(pose, pose["pan_left_deg"], pose["tilt_down_deg"], float(mat.get("start_heading_deg", 0.0)))
+    d = []
+    for i in ids:
+        x, y, z = R @ np.array([*mat["markers"][i], 0.0]) + t
+        obs = {"id": i, "forward": z, "left": -x, "down": y}
+        a, b = to_car_frame(obs, old_pan, old_tilt), to_car_frame(obs, pose["pan_left_deg"], pose["tilt_down_deg"])
+        d.append(np.hypot(a["forward"] - b["forward"], a["left"] - b["left"]))
+    return float(np.mean(d))
+
+
+def ago(saved, now=None):
+    """A calib.json "time" -> '12 min ago'."""
+    try:
+        s = (time.time() if now is None else now) - time.mktime(time.strptime(saved, "%Y-%m-%d %H:%M:%S"))
+    except (TypeError, ValueError):
+        return "at an unknown time"
+    if s < 90:
+        return "just now"
+    return f"{s / 60:.0f} min ago" if s < 5400 else f"{s / 3600:.0f} h ago" if s < 172800 else f"{s / 86400:.0f} days ago"
+
+
+def both_turns(pan, tilt):
+    """Pan and tilt change in words, leaving out an axis that didn't turn. + pan = left, + tilt = down."""
+    turned = [turn_words(d, *w).replace(" deg", "°") for d, w in ((pan, ("left", "right")), (tilt, ("down", "up")))
+              if abs(d) >= 0.05]
+    return ", ".join(turned) or "none"
+
+
+def make_card(res, old, mat, saved=False, nudge=None, now=None):
+    """The phone page's result card: {status: pass/warn/fail, title, rows: [[label, value]], notes: [...]}.
+    old: {"pan", "tilt", "time"} = what the drives used until now (time None = servo settings, never calibrated).
+    saved: False for --no-save. nudge: the bump test's file contents, only once the answer is saved."""
+    was = f"the calibration from {ago(old['time'], now)}" if old["time"] else "the servo settings (never calibrated)"
+    if res["verdict"] == "REFUSED":
+        n = len(res["ids"])
+        return {"status": "fail", "title": f"FAIL: sees {n} marker{'' if n == 1 else 's'}, needs 2 or more", "rows": [],
+                "notes": ["Is the car in the start box? Is the mat flat, with no glare and nobody's hand in the way? "
+                          "Then tap Calibrate again.", f"Nothing saved. Drives still use {was}."]}
+    if res["verdict"] == FAIL:
+        bad = [(m, fix) for s, m, fix in res["checks"] if s == FAIL]
+        return {"status": "fail", "title": "FAIL: nothing saved", "rows": [["Problem", m] for m, _ in bad],
+                "notes": [bad[0][1], f"Drives still use {was}."]}
+
+    p = res["pose"]
+    dpan, dtilt = p["pan_left_deg"] - old["pan"], p["tilt_down_deg"] - old["tilt"]
+    worst = max(abs(dpan), abs(dtilt))
+    rows = [["Camera points", f"{p['pan_left_deg']:.1f}° left, {p['tilt_down_deg']:.1f}° down"],
+            ["Pixel error", f"{p['rms_px']:.1f} px (fails above {RMS_FAIL_PX:.0f})"]]
+    notes = [f"Warning: {m}" for s, m, _ in res["checks"] if s == WARN]
+    if nudge:
+        (_, c1, f1, _, _), (_, c2, f2, _, _) = nudge_rows(p, nudge)
+        rows += [["Hidden bump", f"{both_turns(c1, c2)} (what the servo was told)"],
+                 ["Calibration found", both_turns(f1, f2)]]
+    elif old["time"]:
+        rows.append(["Change", f"{both_turns(dpan, dtilt)} since the last one ({ago(old['time'], now)})"])
+        if worst > MOVED_DEG:
+            notes.append("The camera has moved (check its tape), or the car is parked at a different angle.")
+    rows.append(["Old calibration" if old["time"] else "Servo settings",
+                 f"would place the markers {misplaced_m(p, old['pan'], old['tilt'], res['ids'], mat) * 100:.1f} cm off"])
+    notes.append("Picture: green = the markers, orange = where the old numbers expected them.")
+    if saved:
+        status, title = "pass", "PASS: calibration saved"
+    elif not old["time"]:
+        status, title = "warn", "CHECK: works, but nothing is saved yet. Tap Calibrate"
+    elif worst <= SAME_DEG:
+        status, title = "pass", "CHECK: saved calibration still fits"
+    elif worst <= MOVED_DEG:
+        status, title = "warn", "CHECK: small change. Park again and repeat"
+    else:
+        status, title = "warn", "CHECK: camera moved. Tap Calibrate"
+    return {"status": status, "title": title, "rows": rows, "notes": notes}
+
+
+def show_card(card):
+    """Hand the card to the phone page (remote.py picks this line out of the output). Nothing over SSH."""
+    if os.environ.get("PICAR_REMOTE"):
+        print("@card " + json.dumps(card), flush=True)
+
+
+class PhoneView:
+    """The live pictures. All of it does nothing when the script was started over SSH (LiveView is off)."""
+
+    def __init__(self, mat):
+        self.mm, self.view, self.last = mat["markers"], LiveView(mat=mat), None
+
+    def _offer(self, frame, corners, phase):
+        self.view.offer(frame, [{"id": i, "corners": c} for i, c in corners.items() if i in self.mm], phase=phase)
+
+    def show(self, frame, corners, phase):
+        self.last = (frame, corners)
+        self._offer(frame, corners, phase)
+
+    def close(self, phase, old_corners=None):
+        """The last picture stays on the page, with the old expectation in orange under the green outlines."""
+        if self.view.on and self.last is not None:
+            frame, corners = self.last[0].copy(), self.last[1]
+            for c in (old_corners or {}).values():
+                cv2.polylines(frame, [np.clip(c, -5000, 5000).round().astype(int)], True, ORANGE, 7)
+            self._offer(frame, corners, phase)
+        self.view.close(phase=phase)
 
 
 def pick_nudge(rng):
@@ -400,7 +545,8 @@ def do_nudge(px, baseline, mm, look, rng=None, path=None):
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         "pan": pick[0], "tilt": pick[1],
         "baseline": {k: p[k] for k in ("pan_left_deg", "tilt_down_deg", "roll_deg", "height_m", "x_m", "y_m")},
-        "_note": "calibrate.py --nudge: hidden test offset added by car_frame.aim_camera(). Don't look: --reset ends it.",
+        "before": calib_record(baseline),          # --end-nudge puts this back
+        "_note": "calibrate.py --nudge: hidden test offset added by car_frame.aim_camera(). Don't look: --end-nudge ends it.",
     })
     print(f"Camera nudged by a hidden amount (in {path.name}: don't open it).")
     print("DON'T MOVE THE CAR between now and the next calibration: the reveal compares against the baseline "
@@ -426,6 +572,26 @@ def finish(res, no_save, calib_path=None, nudge_path=None, now=None):
     return True
 
 
+def end_nudge(calib_path=None, nudge_path=None):
+    """End the bump test: the camera goes back (next time a script aims it), and so does the calibration
+    measured just before the bump. Returns False if there was no test."""
+    calib_path = Path(calib_path or car_frame.CALIB_FILE)
+    nudge = car_frame.load_nudge()
+    nudge_path = Path(nudge_path or car_frame.NUDGE_FILE)
+    if not nudge_path.exists():
+        print("no bump test running: nothing changed")
+        return False
+    if nudge and nudge.get("before"):
+        write_json(calib_path, nudge["before"])      # first, so a crash in between can't leave the bumped numbers
+        print(f"calibration from {nudge['before']['time']} is back (measured just before the bump)")
+    else:                                            # a nudge file from before --end-nudge existed
+        calib_path.unlink(missing_ok=True)
+        print("no calibration from before the bump: calibrate again before driving")
+    nudge_path.unlink()
+    print("bump test ended: the next script points the camera back at the mat pose")
+    return True
+
+
 def reset(calib_path=None, nudge_path=None):
     gone = []
     for p in (calib_path or car_frame.CALIB_FILE, nudge_path or car_frame.NUDGE_FILE):
@@ -438,54 +604,106 @@ def reset(calib_path=None, nudge_path=None):
 
 # ---- On the car ----------------------------------------------------------------------------
 
-def look_frames(cam, n=N_FRAMES, det=None):
+def look_frames(cam, n=N_FRAMES, det=None, show=None, phase="measuring"):
+    """n frames of {id: corners}. show(frame, corners, phase): the phone's live view."""
     det = det or calib_detector()
     frames = []
-    for _ in range(n):
-        gray = cv2.cvtColor(cam.capture_array(), cv2.COLOR_BGR2GRAY)   # RGB888 = BGR byte order
-        frames.append(detect(gray, det))
+    for k in range(n):
+        frame = cam.capture_array()                                    # RGB888 = BGR byte order
+        frames.append(detect(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), det))
+        if show:
+            show(frame, frames[-1], f"{phase} {k + 1}/{n}")
         time.sleep(FRAME_GAP_S)
     return frames
+
+
+def measure_on_car(args):
+    from picarx import Picarx                         # over SSH: needs `sudo -v` first
+    px = Picarx()
+    px.stop()                                         # motors off, and they stay off
+    mat = load_mat()
+    pan, tilt, source = car_frame.camera_mount()      # what the drives use until now
+    saved = car_frame.load_calib() if source.startswith("calib.json") else None
+    old = {"pan": pan, "tilt": tilt, "time": saved and saved.get("time")}
+    phone, cam, done, orange = PhoneView(mat), None, "stopped", None
+    try:
+        aim_camera(px)
+        time.sleep(SERVO_SETTLE_S)
+        cam = open_camera()                           # automatic exposure: the car is still
+        res = calibrate(look_frames(cam, show=phone.show), mat)
+        print("\n".join(res["lines"]))
+        if res.get("pose"):
+            orange = expected_corners(res["pose"], pan, tilt, mat)
+        if args.nudge:
+            ok = do_nudge(px, res, mat["markers"],
+                          lambda n: look_frames(cam, n, show=phone.show, phase="bumping the camera"))
+            if ok:                                    # orange = where the markers were before the bump
+                orange = expected_corners(res["pose"], res["pose"]["pan_left_deg"], res["pose"]["tilt_down_deg"], mat)
+                card = {"status": "warn", "title": "Camera bumped by a hidden amount", "rows": [],
+                        "notes": ["Don't move the car. Tap Calibrate camera to find out how far it turned.",
+                                  "Picture: orange = where the markers were before the bump."]}
+            elif res["verdict"] == PASS:
+                card = {"status": "fail", "title": "No bump: markers would leave the picture", "rows": [],
+                        "notes": ["The camera is back where it was. Tap Bump the camera again."]}
+            else:
+                card = make_card(res, old, mat)
+                card["notes"].insert(0, "The camera was not bumped. Calibration has to pass first.")
+        else:
+            finish_ok = finish(res, args.no_save)
+            ok = finish_ok or (args.no_save and res["verdict"] == PASS)
+            card = make_card(res, old, mat, saved=finish_ok, nudge=car_frame.load_nudge() if finish_ok else None)
+        done = card["title"]
+        show_card(card)
+    finally:
+        if cam:
+            cam.stop()
+        px.stop()
+        phone.close(done, orange)
+    return 0 if ok else 1
 
 
 def main():
     ap = argparse.ArgumentParser(description="Measure where the camera really points (car parked, motors off).")
     ap.add_argument("--no-save", action="store_true", help="measure and print only, save nothing")
     ap.add_argument("--nudge", action="store_true", help="test: baseline, then a hidden 4-8 deg camera nudge")
+    ap.add_argument("--end-nudge", action="store_true", help="end the test: back to the calibration before the nudge")
     ap.add_argument("--reset", action="store_true", help="delete calib.json and the nudge")
+    ap.add_argument("--yes", action="store_true", help="the car is parked: don't wait for Enter")
     args = ap.parse_args()
 
     if args.reset:
         reset()
         return 0
+    if args.end_nudge:
+        before = (car_frame.load_nudge() or {}).get("before")
+        if not end_nudge():
+            card = {"status": "warn", "title": "No bump test is running", "rows": [], "notes": []}
+        elif before:
+            card = {"status": "pass", "title": "Bump test ended", "rows": [],
+                    "notes": ["The camera goes back when the next script starts, and the calibration from just "
+                              "before the bump is back too."]}
+        else:
+            card = {"status": "warn", "title": "Bump test ended: calibrate now", "rows": [],
+                    "notes": ["There was no calibration from before the bump."]}
+        show_card(card)
+        return 0
     if args.nudge and car_frame.NUDGE_FILE.exists():
-        print("Already nudged. Calibrate to find it (python3 demo/calibrate.py), or --reset first.")
+        print("Already nudged. Calibrate to find it (python3 demo/calibrate.py), or --end-nudge first.")
+        show_card({"status": "warn", "title": "The camera is already bumped", "rows": [],
+                   "notes": ["Tap Calibrate camera to find out how far it turned."]})
         return 1
 
     print(PARK_LINE)
+    if not args.yes:
+        try:
+            input("Press Enter when parked (the motors stay off)... ")
+        except EOFError:
+            print()
     try:
-        input("Press Enter when parked (the motors stay off)... ")
-    except EOFError:
-        print()                                       # no terminal (phone remote): go on
-
-    from picarx import Picarx                         # needs `sudo -v` first
-    px = Picarx()
-    px.stop()                                         # motors off, and they stay off
-    aim_camera(px)
-    time.sleep(SERVO_SETTLE_S)
-    cam = open_camera()                               # automatic exposure: the car is still
-    mat = load_mat()
-    try:
-        res = calibrate(look_frames(cam), mat)
-        print("\n".join(res["lines"]))
-        if args.nudge:
-            ok = do_nudge(px, res, mat["markers"], lambda n: look_frames(cam, n))
-        else:
-            ok = finish(res, args.no_save) or (args.no_save and res["verdict"] == PASS)
-    finally:
-        cam.stop()
-        px.stop()
-    return 0 if ok else 1
+        return measure_on_car(args)
+    except KeyboardInterrupt:
+        print("\nstopped before the end")
+        return 130
 
 
 if __name__ == "__main__":

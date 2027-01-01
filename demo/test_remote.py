@@ -322,3 +322,80 @@ def test_only_scripts_with_a_view_are_told_where_to_put_it():
         job.start(key)
         wait_done(job)
         assert f"view {want}" in job.state()["lines"]
+
+
+# ---- Calibration button (Dec 31) ----
+
+@pytest.fixture
+def calib_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(remote, "CALIB_FILE", tmp_path / "calib.json")
+    monkeypatch.setattr(remote, "NUDGE_FILE", tmp_path / "camera_nudge.json")
+    return remote.CALIB_FILE, remote.NUDGE_FILE
+
+
+def save_calib(path, minutes_ago=0):
+    t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 60 * minutes_ago))
+    path.write_text(json.dumps({"time": t, "pan_left_deg": 25.04, "tilt_down_deg": 9.83}))
+
+
+def test_result_card_goes_to_the_page_not_the_log():
+    card = {"status": "pass", "title": "PASS: calibration saved", "rows": [["Camera points", "25.0° left"]], "notes": []}
+    job = fake(f"import json; print('measuring'); print('@card ' + json.dumps({card!r})); print('@card oops')")
+    job.start("calibrate")
+    wait_done(job)
+    time.sleep(0.1)
+    s = job.state()
+    assert s["card"] == card and "measuring" in s["lines"]
+    assert [ln for ln in s["lines"] if ln.startswith("@card")] == ["@card oops"]     # not a card: shown as text
+    job.start("battery")
+    assert job.state()["card"] is None                                               # the next run clears it
+    wait_done(job)
+
+
+def test_half_a_card_is_never_shown_as_text():
+    job = remote.Job()
+    job._feed('@card {"title": "PA')
+    assert job.state()["lines"] == [] and job.state()["card"] is None
+    job._feed('SS"}\n')
+    assert job.state()["card"] == {"title": "PASS"} and job.state()["lines"] == []
+
+
+def test_calibration_line_under_the_button(calib_files):
+    calib, nudge = calib_files
+    assert "Never calibrated" in remote.calib_state()["text"]
+    save_calib(calib, minutes_ago=12)
+    s = remote.calib_state()
+    assert s["text"] == "Calibrated 12 min ago: camera points 25.0° left, 9.8° down." and not s["warn"]
+    save_calib(calib, minutes_ago=100)
+    assert remote.calib_state()["warn"] and "again before a demo" in remote.calib_state()["text"]
+    calib.write_text("{broken")
+    assert "Never calibrated" in remote.calib_state()["text"]
+
+
+def test_no_mat_drive_after_a_bump_until_calibrated(calib_files):
+    calib, nudge = calib_files
+    save_calib(calib)
+    nudge.write_text('{"pan": 6.5, "tilt": 0.0}')
+    os.utime(calib, (1000, 1000))                          # the bump came after the calibration
+    s = remote.calib_state()
+    assert s["blocked"] and s["bumped"] and "6.5" not in s["text"]
+    for key in remote.MAT_DRIVES:
+        job = fake(CAR)
+        ok, msg = job.start(key, client="phone")
+        assert not ok and "Calibrate camera" in msg and job.proc is None
+    for key in ("sonar", "follow", "calibrate"):           # these don't use the mat calibration
+        job = fake("pass")
+        assert job.start(key, client="phone")[0]
+        wait_done(job)
+    save_calib(calib)                                      # found: newer than the bump
+    job = fake("pass")
+    assert not remote.calib_state()["blocked"] and job.start("drive", client="phone")[0]
+    wait_done(job)
+
+
+def test_calibration_buttons_never_drive_and_never_wait_for_enter():
+    assert not remote.CALIB & remote.DRIVES
+    assert remote.MAT_DRIVES == {"drive", "drive_stop", "drive_nomat", "drive_noimu", "drive_fox"}
+    for key in remote.CALIB:
+        argv = remote.ACTIONS[key][1][1]
+        assert argv[0] == "demo/calibrate.py" and ("--yes" in argv or "--end-nudge" in argv)

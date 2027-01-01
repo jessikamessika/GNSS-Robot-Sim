@@ -335,3 +335,160 @@ def test_solver_never_reads_the_nudge_file(files, monkeypatch):
     monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: trap() if "camera_nudge" in self.name else real_read(self, *a, **k))
     poisoned = cb.calibrate(fake_frames(), MAT)["pose"]
     assert poisoned == clean
+
+
+# ---- The phone page: card, picture, one-tap run -----------------------------------------------
+
+OLD = {"pan": TRUE["pan"], "tilt": TRUE["tilt"], "time": "2026-12-31 18:00:00"}
+NOW = cb.time.mktime(cb.time.strptime("2026-12-31 18:12:00", "%Y-%m-%d %H:%M:%S"))
+
+
+def rows(card):
+    return {k: v for k, v in card["rows"]}
+
+
+def test_expected_corners_is_the_inverse_of_the_solve():
+    """At the solved angles they land on the detected corners; at other angles they move like a real camera would."""
+    p = cb.calibrate(fake_frames(noise_px=0.0), MAT)["pose"]
+    for pan, tilt in ((TRUE["pan"], TRUE["tilt"]), (TRUE["pan"] + 5, TRUE["tilt"] - 3)):
+        want = project((0, 1, 2), pan, tilt, TRUE["roll"], TRUE["cam"])
+        got = cb.expected_corners(p, pan, tilt, MAT)
+        assert all(np.abs(got[i] - want[i]).max() < 0.1 for i in want)
+
+
+def test_misplaced_is_zero_for_the_same_angles_and_grows_with_pan():
+    p = cb.calibrate(fake_frames(noise_px=0.0), MAT)["pose"]
+    assert cb.misplaced_m(p, p["pan_left_deg"], p["tilt_down_deg"], [0, 1, 2], MAT) < 1e-9
+    dist = np.mean([np.hypot(*(MM[i] - np.array(TRUE["cam"][:2]))) for i in MM])
+    off = cb.misplaced_m(p, p["pan_left_deg"] + 5, p["tilt_down_deg"], [0, 1, 2], MAT)
+    assert off == pytest.approx(dist * 2 * np.sin(np.radians(2.5)), rel=0.05)     # an arc of 5 deg at that distance
+
+
+def test_card_says_pass_only_when_saved():
+    res = cb.calibrate(fake_frames(), MAT)
+    c = cb.make_card(res, OLD, MAT, saved=True, now=NOW)
+    assert c["status"] == "pass" and c["title"].startswith("PASS") and "12 min ago" in rows(c)["Change"]
+    assert cb.make_card(res, OLD, MAT, saved=False, now=NOW)["title"] == "CHECK: saved calibration still fits"
+
+
+def test_card_check_only_tells_a_moved_camera():
+    res = cb.calibrate(fake_frames(tilt=TRUE["tilt"] - 6.0), MAT)
+    c = cb.make_card(res, OLD, MAT, saved=False, now=NOW)
+    assert c["status"] == "warn" and "camera moved" in c["title"] and "6.0° up" in rows(c)["Change"]
+    never = cb.make_card(res, {**OLD, "time": None}, MAT, saved=False)
+    assert "nothing is saved yet" in never["title"] and "Servo settings" in rows(never)
+
+
+def test_card_fail_and_refused_say_what_the_drives_still_use():
+    bad = cb.make_card(cb.calibrate(fake_frames(f=cb.F_PX * 1.1), MAT), OLD, MAT, now=NOW)
+    assert bad["status"] == "fail" and "pixel error" in rows(bad)["Problem"]
+    one = cb.make_card(cb.calibrate(fake_frames(ids=(1,)), MAT), OLD, MAT, now=NOW)
+    assert one["status"] == "fail" and "sees 1 marker," in one["title"]
+    for c in (bad, one):
+        assert c["notes"][-1].endswith("Drives still use the calibration from 12 min ago.")
+
+
+def test_card_reveals_the_bump():
+    base = cb.calibrate(fake_frames(), MAT)["pose"]
+    res = cb.calibrate(fake_frames(pan=TRUE["pan"] - 6.0, seed=4), MAT)
+    c = rows(cb.make_card(res, OLD, MAT, saved=True, nudge={"pan": 6.0, "tilt": 0.0, "baseline": base}, now=NOW))
+    assert c["Hidden bump"].startswith("6.0° right (") and "6.0° right" in c["Calibration found"]
+
+
+def test_end_nudge_puts_the_calibration_from_before_back(files):
+    calib, nudge = files
+    base = cb.calibrate(fake_frames(), MAT)
+    assert cb.do_nudge(FakeCar(), base, MM, look=lambda n: fake_frames(n=n), rng=np.random.default_rng(7))
+    cb.finish(cb.calibrate(fake_frames(pan=TRUE["pan"] - 6.0), MAT), no_save=False)      # found: the bumped angles
+    assert abs(car_frame.camera_mount()[0] - TRUE["pan"]) > 5
+    assert cb.end_nudge()
+    assert not nudge.exists() and abs(car_frame.camera_mount()[0] - TRUE["pan"]) < 0.1
+    assert not cb.end_nudge()                                       # no test running: says so, changes nothing
+    assert calib.exists()
+
+
+def test_end_nudge_with_an_old_nudge_file_forgets_the_bumped_numbers(files):
+    calib, nudge = files
+    cb.write_json(calib, {"pan_left_deg": 31}), cb.write_json(nudge, {"pan": 6.0, "tilt": 0.0, "baseline": {}})
+    assert cb.end_nudge() and not calib.exists() and not nudge.exists()
+
+
+class FakeCamera:
+    """Draws what the car would see, turned by whatever the servos were told. tilt/pan errors = TRUE minus settings."""
+    def __init__(self, px):
+        self.px, self.stopped = px, False
+
+    def capture_array(self):
+        aim = dict(self.px.calls)
+        gray = render((0, 1, 2), TRUE["pan"] - (aim["pan"] - car_frame.PAN_SETTING),
+                      TRUE["tilt"] - (aim["tilt"] - car_frame.TILT_SETTING), TRUE["roll"], TRUE["cam"])
+        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+
+    def stop(self):
+        self.stopped = True
+
+
+@pytest.fixture
+def tap(files, tmp_path, monkeypatch, capsys):
+    """tap("--nudge") = pressing that button on the phone: runs main() with a fake car -> (exit code, card, output)."""
+    px = FakeCar()
+    px.stop = lambda: px.calls.append(("stop", 0))
+    monkeypatch.setitem(sys.modules, "picarx", types.SimpleNamespace(Picarx=lambda: px))
+    cam = FakeCamera(px)
+    monkeypatch.setattr(cb, "open_camera", lambda: cam)
+    monkeypatch.setattr(cb, "FRAME_GAP_S", 0.0)
+    monkeypatch.setenv("PICAR_REMOTE", "1")
+    monkeypatch.setenv("PICAR_VIEW", str(tmp_path / "view"))
+    monkeypatch.setattr(builtins, "input", lambda *a: pytest.fail("the phone page can't press Enter"))
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["calibrate.py", "--yes", *args])
+        code = cb.main()
+        out = capsys.readouterr().out
+        cards = [json.loads(ln[6:]) for ln in out.splitlines() if ln.startswith("@card ")]
+        assert len(cards) == 1
+        return code, cards[0], out
+    run.px, run.cam, run.view = px, cam, tmp_path / "view"
+    return run
+
+
+def test_one_tap_calibrates_saves_and_shows_a_picture(tap, files):
+    code, card, _ = tap()
+    assert code == 0 and card["status"] == "pass" and files[0].exists() and tap.cam.stopped
+    head, jpg = tap.view.read_bytes().split(b"\n", 1)
+    doc = json.loads(head)
+    assert doc["ids"] == [0, 1, 2] and doc["phase"] == card["title"] and jpg[:2] == b"\xff\xd8"
+    assert tap.px.calls[-1] == ("stop", 0) and {c[0] for c in tap.px.calls} == {"stop", "pan", "tilt"}   # never drives
+
+
+def test_bump_then_calibrate_then_end_on_the_phone(tap, files):
+    calib, nudge = files
+    tap()
+    before = json.loads(calib.read_text())["pan_left_deg"], json.loads(calib.read_text())["tilt_down_deg"]
+    code, card, out = tap("--nudge")
+    n = json.loads(nudge.read_text())
+    assert code == 0 and "hidden amount" in card["title"]
+    assert not any(f"{abs(v):.1f}" in json.dumps(card) for v in (n["pan"], n["tilt"]) if v)               # no spoiler
+    assert tap("--nudge")[1]["title"] == "The camera is already bumped"
+    code, card, _ = tap()
+    found = cb.nudge_rows({k: json.loads(calib.read_text())[k] for k in ("pan_left_deg", "tilt_down_deg")}, n)
+    assert code == 0 and "Calibration found" in rows(card) and all(abs(f - c) < 0.3 for _, c, f, _, _ in found)
+    assert tap("--end-nudge")[1]["title"] == "Bump test ended"
+    after = json.loads(calib.read_text())
+    assert abs(after["pan_left_deg"] - before[0]) < 0.3 and abs(after["tilt_down_deg"] - before[1]) < 0.3
+
+
+def test_stop_while_measuring_saves_nothing(tap, files, monkeypatch, capsys):
+    def ctrl_c():
+        raise KeyboardInterrupt
+    monkeypatch.setattr(tap.cam, "capture_array", ctrl_c)
+    monkeypatch.setattr(sys, "argv", ["calibrate.py", "--yes"])
+    assert cb.main() == 130
+    assert not files[0].exists() and tap.cam.stopped and "@card" not in capsys.readouterr().out
+
+
+def test_over_ssh_there_is_no_card_and_no_picture(tap, files, monkeypatch, capsys):
+    monkeypatch.delenv("PICAR_REMOTE"), monkeypatch.delenv("PICAR_VIEW")
+    monkeypatch.setattr(sys, "argv", ["calibrate.py", "--yes"])
+    assert cb.main() == 0 and files[0].exists() and not tap.view.exists()
+    assert "@card" not in capsys.readouterr().out

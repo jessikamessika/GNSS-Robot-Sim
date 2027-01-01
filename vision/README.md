@@ -61,4 +61,4 @@ uv run --with ncnn --with opencv-python-headless --with numpy --no-project visio
 4. Forklifts: test on photos, set `enabled=True` in `targets.py`, and give them a longer stopping distance.
 
 ## Before you push this to GitHub
-The YOLO tool and its models are [AGPL-3.0](https://www.ultralytics.com/license): anyone sharing software built on them has to share the source under the same terms. Fine for a public portfolio repo, but decide on it first.
+The YOLO tool and its models are [AGPL-3.0](https://www.ultralytics.com/license): anyone sharing software built on them has to share the source under the same terms. That is why this whole repo is AGPL-3.0.
